@@ -21,7 +21,6 @@
     <div class="status">
       <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
-      <div><span class="status-label">Mistakes</span><strong id="mistakes">0</strong></div>
     </div>
 
     <div class="numpad" role="group" aria-label="Number pad">
@@ -30,31 +29,168 @@
 
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="erase">Erase</button>
-      <button type="button" class="btn btn-ghost" id="check">Check</button>
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <a class="btn btn-ghost" href="{{ url_for('sudoku_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-output" id="hint-output" role="status" aria-live="polite">
+      Ask for a hint to compare your board.
     </div>
   </aside>
 </div>
 
 <script>
   // Minimal input handling so the layout is usable. Replace with real game logic.
-  const cells = document.querySelectorAll('.cell');
+  const cells = Array.from(document.querySelectorAll('.cell'));
   let active = null;
+
+  const updateConflicts = () => {
+    cells.forEach(cell => cell.classList.remove('conflict'));
+
+    cells.forEach((cell, index) => {
+      if (cell.classList.contains('given') || !cell.textContent.trim()) return;
+
+      const row = Number(cell.dataset.row);
+      const col = Number(cell.dataset.col);
+      const value = cell.textContent.trim();
+
+      const contradicts = cells.some((other, otherIndex) => {
+        if (otherIndex === index || other.textContent.trim() !== value) return false;
+        const otherRow = Number(other.dataset.row);
+        const otherCol = Number(other.dataset.col);
+        const sameRow = row === otherRow;
+        const sameCol = col === otherCol;
+        const sameBox = Math.floor(row / 3) === Math.floor(otherRow / 3)
+          && Math.floor(col / 3) === Math.floor(otherCol / 3);
+        return sameRow || sameCol || sameBox;
+      });
+
+      if (contradicts) cell.classList.add('conflict');
+    });
+  };
+
   const select = (el) => {
     active = el;
-    cells.forEach(c => c.classList.remove('selected', 'peer', 'same'));
+    cells.forEach(c => c.classList.remove('selected', 'peer'));
     if (!el) return;
     el.classList.add('selected');
     cells.forEach(c => {
       if (c === el) return;
       if (c.dataset.row === el.dataset.row || c.dataset.col === el.dataset.col) c.classList.add('peer');
-      if (el.textContent && c.textContent === el.textContent) c.classList.add('same');
     });
   };
-  const put = (v) => { if (active && !active.disabled) { active.textContent = v; select(active); } };
+  const put = (v) => {
+    if (active && !active.disabled) {
+      active.classList.remove('hint-wrong', 'hint-target');
+      active.textContent = v;
+      updateConflicts();
+      select(active);
+    }
+  };
   cells.forEach(c => c.addEventListener('click', () => select(c)));
   document.querySelectorAll('.key').forEach(k => k.addEventListener('click', () => put(k.dataset.num)));
   document.getElementById('erase').addEventListener('click', () => put(''));
+
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintOutput = document.getElementById('hint-output');
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    hintOutput.textContent = 'Loading hint…';
+
+    try {
+      const response = await fetch("{{ url_for('sudoku_hint', mode=mode, seed=seed) }}");
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      hintOutput.textContent = 'Could not load a hint.';
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  hintButton.addEventListener('click', async () => {
+    const data = await loadHint();
+    if (!data) return;
+
+    cells.forEach(cell => {
+      cell.classList.remove('hint-wrong', 'hint-target');
+    });
+
+    const incorrectCells = [];
+    cells.forEach(cell => {
+      if (cell.classList.contains('given') || !cell.textContent.trim()) return;
+
+      const row = Number(cell.dataset.row);
+      const col = Number(cell.dataset.col);
+      const entered = Number(cell.textContent.trim());
+      if (entered !== data.solution[row][col]) {
+        cell.classList.add('hint-wrong');
+        incorrectCells.push(`row ${row + 1}, column ${col + 1}`);
+      }
+    });
+
+    if (incorrectCells.length) {
+      hintOutput.textContent = `Incorrect digits: ${incorrectCells.join('; ')}.`;
+      return;
+    }
+
+    while (nextStepIndex < data.steps.length) {
+      const step = data.steps[nextStepIndex];
+      nextStepIndex += 1;
+
+      const match = /^([ourc])\((\d+),(\d+)\)$/.exec(step);
+      if (!match) continue;
+
+      const rule = match[1];
+      const targetIndex = Number(match[2]);
+      const digit = Number(match[3]);
+
+      if (!['o', 'u', 'r', 'c'].includes(rule)
+        || targetIndex < 0 || targetIndex >= 81
+        || digit < 1 || digit > 9) {
+        continue;
+      }
+
+      const target = cells[targetIndex];
+      if (target.textContent.trim() === String(digit)) continue;
+      if (target.textContent.trim()) continue;
+
+      const row = Math.floor(targetIndex / 9);
+      const col = targetIndex % 9;
+      const rowNumber = row + 1;
+      const colNumber = col + 1;
+      let message = '';
+
+      if (rule === 'o') {
+        message = `Square ${targetIndex} (row ${rowNumber}, column ${colNumber}) can only contain ${digit}.`;
+      } else if (rule === 'u') {
+        const unitNumber = Math.floor(row / 3) * 3 + Math.floor(col / 3) + 1;
+        message = `In 3×3 box ${unitNumber}, digit ${digit} can only go in square ${targetIndex} (row ${rowNumber}, column ${colNumber}).`;
+      } else if (rule === 'r') {
+        message = `In row ${rowNumber}, digit ${digit} can only go in square ${targetIndex} (column ${colNumber}).`;
+      } else if (rule === 'c') {
+        message = `In column ${colNumber}, digit ${digit} can only go in square ${targetIndex} (row ${rowNumber}).`;
+      }
+
+      target.classList.remove('hint-wrong', 'hint-target');
+      target.textContent = String(digit);
+      updateConflicts();
+      select(target);
+      hintOutput.textContent = message;
+      return;
+    }
+
+    hintOutput.textContent = 'No more available hints.';
+  });
+
   document.addEventListener('keydown', e => {
     if (/^[1-9]$/.test(e.key)) put(e.key);
     if (e.key === 'Backspace' || e.key === 'Delete') put('');
