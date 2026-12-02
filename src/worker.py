@@ -1,12 +1,17 @@
-from flask import Flask, request, Response, Blueprint, make_response, render_template, url_for, redirect
-from workers import wsgi
-from flask_login import LoginManager, AnonymousUserMixin, login_required
+from flask import Flask, request, Response, Blueprint, make_response, render_template, url_for, redirect, flash
+from workers import wsgi, WorkerEntrypoint
+from flask_login import LoginManager, AnonymousUserMixin, login_required, login_user, logout_user, UserMixin
 from pyodide import ffi
+import hashlib
+import hmac
+import secrets
 import random
 
 from enum import Enum
 
+
 app = Flask(__name__)
+
 login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = "/login"
@@ -25,6 +30,87 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 40,
 
 def get_db():
     return request.environ["workers.env"].DB
+
+
+class Account(UserMixin):
+    def __init__(self, account_id, username):
+        self.id = str(account_id)
+        self.username = username
+
+
+def js_row_to_dict(row):
+    if row is None:
+        return None
+    if hasattr(row, "to_py"):
+        return row.to_py()
+    if isinstance(row, dict):
+        return row
+    try:
+        return {
+            "id": row.id,
+            "username": row.username,
+            "password_hash": row.password_hash,
+        }
+    except AttributeError:
+        return None
+
+
+def d1_first(query, *params):
+    statement = get_db().prepare(query)
+    if params:
+        statement = statement.bind(*params)
+    row = ffi.run_sync(statement.first())
+    return js_row_to_dict(row)
+
+
+def d1_run(query, *params):
+    statement = get_db().prepare(query)
+    if params:
+        statement = statement.bind(*params)
+    return ffi.run_sync(statement.run())
+
+
+def pbkdf2_sha256(password, salt, iterations, dklen=32):
+    password_bytes = password.encode("utf-8")
+    block_count = (dklen + 31) // 32
+    derived = bytearray()
+
+    for block_index in range(1, block_count + 1):
+        u = hmac.new(
+            password_bytes,
+            salt + block_index.to_bytes(4, "big"),
+            hashlib.sha256,
+        ).digest()
+        result = bytearray(u)
+
+        for _ in range(1, iterations):
+            u = hmac.new(password_bytes, u, hashlib.sha256).digest()
+            for byte_index in range(len(result)):
+                result[byte_index] ^= u[byte_index]
+
+        derived.extend(result)
+
+    return bytes(derived[:dklen])
+
+
+def hash_password(password):
+    salt = secrets.token_bytes(16)
+    iterations = 200_000
+    digest = pbkdf2_sha256(password, salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+
+def verify_password(password, stored_hash):
+    try:
+        algorithm, iterations, salt_hex, digest_hex = stored_hash.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(digest_hex)
+        actual = pbkdf2_sha256(password, salt, int(iterations), len(expected))
+        return hmac.compare_digest(actual, expected)
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 @app.get("/")
@@ -137,32 +223,105 @@ def profile():
 
     return render_template("profile.html")
 
-@app.get("/register")
+@app.route("/register", methods=["GET", "POST"])
 def register():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+
+        if len(username) < 3:
+            flash("Username must be at least 3 characters.", "error")
+            return render_template("register.html")
+        if len(password) < 8:
+            flash("Password must be at least 8 characters.", "error")
+            return render_template("register.html")
+
+        existing = d1_first(
+            "SELECT id FROM accounts WHERE username = ? COLLATE NOCASE",
+            username,
+        )
+        if existing:
+            flash("That username is already taken.", "error")
+            return render_template("register.html")
+
+        try:
+            d1_run(
+                "INSERT INTO accounts (username, password_hash) VALUES (?, ?)",
+                username,
+                hash_password(password),
+            )
+        except Exception:
+            flash("Could not create the account. Please try again.", "error")
+            return render_template("register.html")
+
+        account = d1_first(
+            "SELECT id, username FROM accounts WHERE username = ? COLLATE NOCASE",
+            username,
+        )
+        login_user(Account(account["id"], account["username"]))
+        flash("Account created.", "success")
+        return redirect(url_for("index"))
 
     return render_template("register.html")
 
-@app.route("/login", methods=['GET', 'POST'])
+
+@app.route("/login", methods=["GET", "POST"])
 def login():
+    if request.method == "POST":
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
 
-    if request.method == 'POST':
+        account = d1_first(
+            "SELECT id, username, password_hash FROM accounts WHERE username = ? COLLATE NOCASE",
+            username,
+        )
+        if not account or not verify_password(password, account["password_hash"]):
+            flash("Invalid username or password.", "error")
+            return render_template("login.html")
 
-        # Check credentials sent in form data
-
+        login_user(Account(account["id"], account["username"]))
+        next_page = request.args.get("next")
+        if next_page and next_page.startswith("/"):
+            return redirect(next_page)
         return redirect(url_for("index"))
 
-    else:
+    return render_template("login.html")
 
-        return render_template("login.html")
 
 @app.get("/logout")
+@login_required
 def logout():
-
+    logout_user()
+    flash("You have been logged out.", "success")
     return redirect(url_for("index"))
 
 
 @login_manager.user_loader
 def user_loader(userid: str):
-    return None
+    try:
+        account = d1_first(
+            "SELECT id, username FROM accounts WHERE id = ?",
+            int(userid),
+        )
+    except (TypeError, ValueError):
+        return None
 
-Default = wsgi.entrypoint(app)
+    if not account:
+        return None
+    return Account(account["id"], account["username"])
+
+
+
+
+
+class Default(WorkerEntrypoint):
+	async def fetch(self, request):
+		try:
+			secret_key = self.env.FLASK_SECRET_KEY
+		except AttributeError:
+			raise RuntimeError(
+				"FLASK_SECRET_KEY is not configured"
+			)
+
+		app.config["SECRET_KEY"] = secret_key
+		return await wsgi.fetch(app, request, self.env)

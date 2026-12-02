@@ -1,1 +1,8 @@
 .env
+.dev.vars
+.wrangler
+main.py
+migrations/*
+pylock.toml
+python_modules/*
+uv.lock

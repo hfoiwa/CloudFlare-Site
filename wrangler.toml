@@ -12,5 +12,5 @@ run_worker_first = ["/*", "!/static/*"]
 
 [[d1_databases]]
 binding = "DB"
-database_name = "users"
-database_id = "48cf3afb-2525-44dc-b3c8-7461f650d70d"
+database_name = "DB"
+database_id = "e2a0376e-6fa6-40eb-8673-8a629ffa70c7"
