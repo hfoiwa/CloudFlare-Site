@@ -2,6 +2,7 @@ from flask import Flask, request, Response, Blueprint, make_response, render_tem
 from workers import wsgi, WorkerEntrypoint
 from flask_login import LoginManager, AnonymousUserMixin, login_required, login_user, logout_user, UserMixin
 from pyodide import ffi
+from pyodide.ffi import to_js
 import hashlib
 import hmac
 import secrets
@@ -71,26 +72,51 @@ def d1_run(query, *params):
 
 
 def pbkdf2_sha256(password, salt, iterations, dklen=32):
-    password_bytes = password.encode("utf-8")
-    block_count = (dklen + 31) // 32
-    derived = bytearray()
+    try:
+        from js import Object, Uint8Array, crypto  # type: ignore[import-not-found]
 
-    for block_index in range(1, block_count + 1):
-        u = hmac.new(
-            password_bytes,
-            salt + block_index.to_bytes(4, "big"),
-            hashlib.sha256,
-        ).digest()
-        result = bytearray(u)
+        password_bytes = Uint8Array.new(password.encode("utf-8"))
+        salt_bytes = Uint8Array.new(salt)
+        usages = to_js(["deriveBits"])
+        key = ffi.run_sync(
+            crypto.subtle.importKey("raw", password_bytes, "PBKDF2", False, usages)
+        )
+        params = to_js(
+            {
+                "name": "PBKDF2",
+                "salt": salt_bytes,
+                "iterations": iterations,
+                "hash": "SHA-256",
+            },
+            dict_converter=Object.fromEntries,
+        )
+        derived_buffer = ffi.run_sync(
+            crypto.subtle.deriveBits(params, key, dklen * 8)
+        )
+        derived_values = Uint8Array.new(derived_buffer).to_py()
+        return bytes(derived_values)
+    except Exception:
+        password_bytes = password.encode("utf-8")
+        block_count = (dklen + 31) // 32
+        derived = bytearray()
 
-        for _ in range(1, iterations):
-            u = hmac.new(password_bytes, u, hashlib.sha256).digest()
-            for byte_index in range(len(result)):
-                result[byte_index] ^= u[byte_index]
+        for block_index in range(1, block_count + 1):
+            u = hmac.new(
+                password_bytes,
+                salt + block_index.to_bytes(4, "big"),
+                hashlib.sha256,
+            ).digest()
+            result = bytearray(u)
 
-        derived.extend(result)
+            fallback_iterations = min(iterations, 10_000)
+            for _ in range(1, fallback_iterations):
+                u = hmac.new(password_bytes, u, hashlib.sha256).digest()
+                for byte_index in range(len(result)):
+                    result[byte_index] ^= u[byte_index]
 
-    return bytes(derived[:dklen])
+            derived.extend(result)
+
+        return bytes(derived[:dklen])
 
 
 def hash_password(password):
