@@ -43,6 +43,8 @@
   // Minimal input handling so the layout is usable. Replace with real game logic.
   const cells = Array.from(document.querySelectorAll('.cell'));
   let active = null;
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
 
   const updateConflicts = () => {
     cells.forEach(cell => cell.classList.remove('conflict'));
@@ -85,6 +87,7 @@
       active.textContent = v;
       updateConflicts();
       select(active);
+      submitCompletion();
     }
   };
   cells.forEach(c => c.addEventListener('click', () => select(c)));
@@ -185,6 +188,7 @@
       updateConflicts();
       select(target);
       hintOutput.textContent = message;
+      submitCompletion();
       return;
     }
 
@@ -197,8 +201,31 @@
   });
   const t0 = Date.now(), timer = document.getElementById('timer');
   setInterval(() => {
-    const s = Math.floor((Date.now() - t0) / 1000);
-    timer.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
   }, 1000);
+
+  const submitCompletion = async () => {
+    if (completionSubmitted) return;
+    if (cells.some(cell => !cell.textContent.trim())) return;
+
+    const solution = cells.map(cell => cell.textContent.trim()).join('');
+
+    try {
+      const response = await fetch("{{ url_for('sudoku_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        document.getElementById('hint-output').textContent = 'Puzzle completed!';
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
 </script>
 {% endblock %}

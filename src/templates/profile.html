@@ -19,7 +19,11 @@
   {% if recent %}
     <ul class="history">
       {% for g in recent %}
-      <li><span>{{ g.game }} · {{ g.difficulty }}</span><span>{{ g.time }}</span><span class="muted">{{ g.date }}</span></li>
+      <li>
+        <span>{{ g.game }} · {{ g.difficulty }}</span>
+        <span>{{ g.time }}{% if g.used_hints %} · with hints{% endif %}</span>
+        <span class="muted">{{ g.date }}</span>
+      </li>
       {% endfor %}
     </ul>
   {% else %}

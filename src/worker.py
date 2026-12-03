@@ -1,6 +1,6 @@
 from flask import Flask, request, Response, Blueprint, make_response, render_template, url_for, redirect, flash
 from workers import wsgi, WorkerEntrypoint
-from flask_login import LoginManager, AnonymousUserMixin, login_required, login_user, logout_user, UserMixin
+from flask_login import LoginManager, AnonymousUserMixin, login_required, login_user, logout_user, UserMixin, current_user
 from pyodide import ffi
 from pyodide.ffi import to_js
 import hashlib
@@ -19,9 +19,10 @@ login_manager.login_view = "/login"
 
 
 class GameType(Enum):
-    SUDOKU_EASY = 1
-    SUDOKU_MEDIUM = 2
-    SUDOKU_HARD = 3
+    SUDOKU_EASY = 0
+    SUDOKU_MEDIUM = 1
+    SUDOKU_HARD = 2
+
 
 
 game_type_seed_amounts = {GameType.SUDOKU_EASY : 40,
@@ -69,6 +70,25 @@ def d1_run(query, *params):
     if params:
         statement = statement.bind(*params)
     return ffi.run_sync(statement.run())
+
+
+def d1_all(query, *params):
+    statement = get_db().prepare(query)
+    if params:
+        statement = statement.bind(*params)
+    result = ffi.run_sync(statement.run())
+
+    if hasattr(result, "results"):
+        rows = result.results
+    elif isinstance(result, dict):
+        rows = result.get("results", [])
+    else:
+        rows = []
+
+    if hasattr(rows, "to_py"):
+        rows = rows.to_py()
+
+    return [js_row_to_dict(row) for row in rows if row is not None]
 
 
 def pbkdf2_sha256(password, salt, iterations, dklen=32):
@@ -175,7 +195,7 @@ def sudoku_randseed(mode=""):
 
     return redirect(f"/game/sudoku/{mode}/{seed}")
 
-@app.get("/game/sudoku/<mode>/<seed>")
+@app.route("/game/sudoku/<mode>/<seed>", methods=["GET", "POST"])
 def sudoku_ingame(mode="", seed=""):
 
     if mode != "easy" and mode != "medium" and mode != "hard":
@@ -184,17 +204,65 @@ def sudoku_ingame(mode="", seed=""):
         return redirect("/game/sudoku")
 
     intseed = int(seed)
-    
+
     filename = f"SUDOKU_{mode.upper()}.txt"
 
     assets = request.environ["workers.env"].ASSETS
     asset_response = ffi.run_sync(assets.fetch(f"https://assets.local/{filename}"))
     body = ffi.run_sync(asset_response.bytes()).decode("utf-8")
-
     lines = body.splitlines()
 
     if intseed >= len(lines):
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
         return redirect("/game/sudoku")
+
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != 81:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time == None:
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        correct_solution = lines[intseed].split(" ")[1]
+        if submitted_solution != correct_solution:
+            return {"success": False, "reason": "incorrect_solution"}
+
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                f"SUDOKU_{mode.upper()}",
+                intseed,
+                completion_seconds,
+            )
+
+        return {"success": True}
 
     puzzle = lines[intseed].split(" ")[0]
     board = [
@@ -221,8 +289,9 @@ def sudoku_hint(mode="", seed=""):
         return {"success" : False}
 
     intseed = int(seed)
-    
-    filename = f"SUDOKU_{mode.upper()}.txt"
+
+    gametype = f"SUDOKU_{mode.upper()}"
+    filename = f"{gametype}.txt"
 
     assets = request.environ["workers.env"].ASSETS
     asset_response = ffi.run_sync(assets.fetch(f"https://assets.local/{filename}"))
@@ -232,6 +301,24 @@ def sudoku_hint(mode="", seed=""):
 
     if intseed >= len(lines):
         return {"success" : False}
+
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                gametype,
+                intseed,
+            )
+        except Exception:
+            pass
 
     line = lines[intseed]
     solution = line.split(" ")[1]
@@ -243,11 +330,61 @@ def sudoku_hint(mode="", seed=""):
 
     return {"success" : True, "solution" : board, "steps" : steps}
 
+def format_completion_time(seconds):
+    seconds = max(0, int(seconds))
+    minutes, remaining = divmod(seconds, 60)
+    return f"{minutes}:{remaining:02d}"
+
+
 @app.get("/profile")
 @login_required
 def profile():
+    account_id = int(current_user.id)
 
-    return render_template("profile.html")
+    rows = d1_all(
+        """
+        SELECT game_type, seed, completion_time, used_hints, completed_at
+        FROM completed_puzzles
+        WHERE account_id = ? AND completion_time >= 0
+        ORDER BY completed_at DESC
+        LIMIT 20
+        """,
+        account_id,
+    )
+
+    recent = []
+    for row in rows:
+        game_type = str(row.get("game_type", "SUDOKU_EASY")).upper()
+        difficulty = game_type.removeprefix("SUDOKU_").title()
+        completed_at = str(row.get("completed_at", ""))
+        recent.append({
+            "game": "Sudoku",
+            "difficulty": difficulty,
+            "time": format_completion_time(row.get("completion_time", 0)),
+            "date": completed_at,
+            "seed": row.get("seed"),
+            "used_hints": bool(row.get("used_hints", 0)),
+        })
+
+    solved_count = d1_first(
+        "SELECT COUNT(*) AS count FROM completed_puzzles WHERE account_id = ? AND completion_time >= 0",
+        account_id,
+    )
+    best_row = d1_first(
+        "SELECT MIN(completion_time) AS best FROM completed_puzzles WHERE account_id = ? AND completion_time >= 0",
+        account_id,
+    )
+
+    solved = solved_count.get("count", 0) if solved_count else 0
+    best = best_row.get("best") if best_row else None
+
+    stats = {
+        "solved": solved,
+        "streak": 0,
+        "best_time": format_completion_time(best) if best is not None else "--:--",
+    }
+
+    return render_template("profile.html", stats=stats, recent=recent)
 
 @app.route("/register", methods=["GET", "POST"])
 def register():
