@@ -20,9 +20,11 @@
     <ul class="history">
       {% for g in recent %}
       <li>
-        <span>{{ g.game }} · {{ g.difficulty }}</span>
-        <span>{{ g.time }}{% if g.used_hints %} · with hints{% endif %}</span>
-        <span class="muted">{{ g.date }}</span>
+        <a class="history-link" href="{{ url_for('sudoku_ingame', mode=g.difficulty.lower(), seed=g.seed) }}">
+          <span>{{ g.game }} · {{ g.difficulty }} · #{{ g.seed }}</span>
+          <span>{{ g.time }}{% if g.used_hints %} · with hints{% endif %}</span>
+          <span class="muted">{{ g.date }}</span>
+        </a>
       </li>
       {% endfor %}
     </ul>

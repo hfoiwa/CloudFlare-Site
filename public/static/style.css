@@ -72,8 +72,18 @@ a { color: var(--teal); }
 @media (max-width: 40rem) { .level { grid-template-columns: 1fr auto; } .level-blurb { grid-column: 1 / -1; grid-row: 2; } }
 
 /* In-game */
-.game-layout { display: grid; grid-template-columns: minmax(0, 36rem) 1fr; gap: 2rem; align-items: start; }
-@media (max-width: 54rem) { .game-layout { grid-template-columns: 1fr; } }
+.game-layout { position: relative; display: grid; grid-template-columns: minmax(0, 36rem) 1fr; gap: 2rem; align-items: start; }
+@media (max-width: 54rem) {
+  .game-layout { display: flex; flex-direction: column; gap: .75rem; }
+  .game-layout .board-wrap { order: 2; width: 100%; }
+  .game-layout .side { display: contents; }
+  .game-layout .status { order: 1; width: 100%; max-width: none; padding: .65rem .8rem; }
+  .game-layout .numpad { order: 3; width: 100%; max-width: none; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: .25rem; }
+  .game-layout .key { aspect-ratio: auto; min-height: 2.25rem; font-size: 1.05rem; }
+  .game-layout .actions { order: 4; width: 100%; max-width: none; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game-layout .actions a { grid-column: 1 / -1; }
+  .game-layout .hint-menu { position: absolute; left: var(--hint-left, 0); right: auto; top: var(--hint-top, 0); bottom: auto; width: var(--hint-width, 100%); min-height: var(--hint-height, 8rem); z-index: 30; }
+}
 .board { display: grid; grid-template-columns: repeat(9, 1fr); width: 100%; aspect-ratio: 1; border: 3px solid var(--ink);
   background: var(--surface); box-shadow: 5px 5px 0 var(--ink); }
 .cell { aspect-ratio: 1; min-width: 0; padding: 0; border: 1px solid var(--line); border-radius: 0; background: transparent;
@@ -87,7 +97,7 @@ a { color: var(--teal); }
 .cell.hint-wrong { background: #fecaca; color: #991b1b; box-shadow: inset 0 0 0 3px #b91c1c; }
 .cell.hint-wrong.selected { background: #fecaca; color: #991b1b; }
 .cell.hint-target { outline: 4px solid #16a34a; outline-offset: -4px; }
-.side { display: grid; gap: 1.5rem; max-width: 22rem; }
+.side { position: relative; display: grid; gap: 1.5rem; max-width: 22rem; }
 .status { display: grid; grid-template-columns: repeat(2, 1fr); gap: .5rem; padding: 1rem; background: var(--surface); border: 2px solid var(--ink); border-radius: var(--radius); }
 .status div { display: grid; } .status-label { font-size: .85rem; color: var(--ink-soft); }
 .status strong { font: 700 1.3rem var(--font-head); font-variant-numeric: tabular-nums; }
@@ -109,9 +119,19 @@ a { color: var(--teal); }
 .stat { padding: 1.1rem; background: var(--surface); border: 2px solid var(--ink); border-radius: var(--radius); display: grid; }
 .stat strong { font: 700 2.2rem var(--font-head); line-height: 1.1; } .stat span { color: var(--ink-soft); }
 .history { list-style: none; margin: 0 0 2rem; padding: 0; border: 2px solid var(--ink); border-radius: var(--radius); background: var(--surface); }
-.history li { display: grid; grid-template-columns: 1fr auto auto; gap: 1.5rem; padding: .8rem 1.1rem; border-bottom: 1px solid var(--line); }
+.history li { border-bottom: 1px solid var(--line); }
 .history li:last-child { border-bottom: 0; }
-.empty { padding: 1.5rem; border: 2px dashed var(--line); border-radius: var(--radius); margin-bottom: 2rem; }
+.history-link { display: grid; grid-template-columns: 1fr auto auto; gap: 1.5rem; align-items: center; padding: .8rem 1.1rem; color: inherit; text-decoration: none; }
+.history-link:hover { background: var(--teal-tint); }
+@media (max-width: 40rem) {
+  .history-link { grid-template-columns: 1fr auto; gap: .4rem .8rem; }
+  .history-link .muted { grid-column: 1 / -1; }
+}
 
 .site-footer { padding: 1.5rem; text-align: center; color: var(--ink-soft); font-size: .9rem; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.hint-menu { position: absolute; z-index: 20; right: 0; top: 0; min-height: 8rem; width: 100%; padding: 1rem 1rem 3.25rem; background: var(--surface); border: 2px solid var(--ink); border-radius: var(--radius); box-shadow: 4px 4px 0 var(--ink); }
+.hint-menu[hidden] { display: none; }
+.hint-menu-text { margin: 0; line-height: 1.45; }
+.hint-close { position: absolute; right: .75rem; bottom: .75rem; width: 2.25rem; height: 2.25rem; display: grid; place-items: center; padding: 0; border: 2px solid var(--ink); border-radius: 50%; background: var(--accent); color: #14213d; font-size: 1.25rem; font-weight: 700; cursor: pointer; }

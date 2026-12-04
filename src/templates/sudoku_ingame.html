@@ -33,8 +33,9 @@
       <a class="btn btn-ghost" href="{{ url_for('sudoku_menu') }}">Leave game</a>
     </div>
 
-    <div class="hint-output" id="hint-output" role="status" aria-live="polite">
-      Ask for a hint to compare your board.
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
     </div>
   </aside>
 </div>
@@ -97,20 +98,47 @@
   let hintData = null;
   let nextStepIndex = 0;
   const hintButton = document.getElementById('hint');
-  const hintOutput = document.getElementById('hint-output');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const numpad = document.querySelector('.numpad');
+      const gameLayout = document.querySelector('.game-layout');
+      const numpadRect = numpad.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${numpadRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${numpadRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${numpadRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${numpadRect.height}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  hintClose.addEventListener('click', () => {
+    hintMenu.hidden = true;
+  });
 
   const loadHint = async () => {
     if (hintData) return hintData;
 
     hintButton.disabled = true;
-    hintOutput.textContent = 'Loading hint…';
+    showHintMenu('Loading hint…');
 
     try {
       const response = await fetch("{{ url_for('sudoku_hint', mode=mode, seed=seed) }}");
       hintData = await response.json();
       if (!hintData.success) throw new Error('Hint unavailable');
     } catch (error) {
-      hintOutput.textContent = 'Could not load a hint.';
+      showHintMenu('Could not load a hint.');
       hintData = null;
     } finally {
       hintButton.disabled = false;
@@ -141,7 +169,7 @@
     });
 
     if (incorrectCells.length) {
-      hintOutput.textContent = `Incorrect digits: ${incorrectCells.join('; ')}.`;
+      showHintMenu(`Incorrect digits: ${incorrectCells.join('; ')}.`);
       return;
     }
 
@@ -173,26 +201,25 @@
       let message = '';
 
       if (rule === 'o') {
-        message = `Square ${targetIndex} (row ${rowNumber}, column ${colNumber}) can only contain ${digit}.`;
+        message = `The only possible digit in this cell is ${digit}.`;
       } else if (rule === 'u') {
-        const unitNumber = Math.floor(row / 3) * 3 + Math.floor(col / 3) + 1;
-        message = `In 3×3 box ${unitNumber}, digit ${digit} can only go in square ${targetIndex} (row ${rowNumber}, column ${colNumber}).`;
+        message = `This is the only possible place for a ${digit} in this 3×3 box.`;
       } else if (rule === 'r') {
-        message = `In row ${rowNumber}, digit ${digit} can only go in square ${targetIndex} (column ${colNumber}).`;
+        message = `This is the only possible place for a ${digit} in this row.`;
       } else if (rule === 'c') {
-        message = `In column ${colNumber}, digit ${digit} can only go in square ${targetIndex} (row ${rowNumber}).`;
+        message = `This is the only possible place for a ${digit} in this column.`;
       }
 
       target.classList.remove('hint-wrong', 'hint-target');
       target.textContent = String(digit);
       updateConflicts();
       select(target);
-      hintOutput.textContent = message;
+      showHintMenu(message);
       submitCompletion();
       return;
     }
 
-    hintOutput.textContent = 'No more available hints.';
+    showHintMenu('No more available hints.');
   });
 
   document.addEventListener('keydown', e => {
@@ -221,7 +248,7 @@
 
       if (result.success) {
         completionSubmitted = true;
-        document.getElementById('hint-output').textContent = 'Puzzle completed!';
+        showHintMenu('Puzzle completed!');
       }
     } catch (error) {
       // The board remains editable if the completion request fails.
