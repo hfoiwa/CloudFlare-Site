@@ -36,6 +36,16 @@
 
     <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
       <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <div class="candidate-grid" id="candidate-grid"></div>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
       <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
     </div>
   </aside>
@@ -48,8 +58,48 @@
   let elapsedSeconds = 0;
   let completionSubmitted = false;
   let notesEnabled = false;
-
   const noteSets = new Map(cells.map(cell => [cell, new Set()]));
+
+  let candidates = Array.from({ length: 81 }, () => new Set('123456789'));
+
+  const rowCells = (index) => {
+    const row = Math.floor(index / 9);
+    return Array.from({ length: 9 }, (_, col) => row * 9 + col);
+  };
+  const colCells = (index) => {
+    const col = index % 9;
+    return Array.from({ length: 9 }, (_, row) => row * 9 + col);
+  };
+  const unitCells = (index) => {
+    const rowStart = Math.floor(Math.floor(index / 9) / 3) * 3;
+    const colStart = Math.floor((index % 9) / 3) * 3;
+    const result = [];
+    for (let row = rowStart; row < rowStart + 3; row += 1) {
+      for (let col = colStart; col < colStart + 3; col += 1) result.push(row * 9 + col);
+    }
+    return result;
+  };
+
+  const rebuildCandidates = () => {
+    candidates = Array.from({ length: 81 }, () => new Set('123456789'));
+
+    cells.forEach((cell, index) => {
+      const value = cell.textContent.trim();
+      if (!value) return;
+      candidates[index] = new Set([value]);
+    });
+
+    cells.forEach((cell, index) => {
+      if (cell.classList.contains('has-notes')) return;
+      const value = cell.textContent.trim();
+      if (!value) return;
+      const peers = new Set([...rowCells(index), ...colCells(index), ...unitCells(index)]);
+      peers.delete(index);
+      peers.forEach(peer => candidates[peer].delete(value));
+    });
+  };
+
+  rebuildCandidates();
 
   const renderNotes = (cell) => {
     const notes = noteSets.get(cell);
@@ -135,6 +185,7 @@
         active.classList.remove('has-notes');
         active.innerHTML = '';
         active.textContent = v;
+        rebuildCandidates();
         updateConflicts();
         submitCompletion();
       }
@@ -159,6 +210,7 @@
       active.classList.remove('has-notes');
       active.innerHTML = '';
       active.textContent = '';
+      rebuildCandidates();
       updateConflicts();
       select(active);
     }
@@ -170,10 +222,19 @@
   const hintMenu = document.getElementById('hint-menu');
   const hintMenuText = document.getElementById('hint-menu-text');
   const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const candidateGrid = document.getElementById('candidate-grid');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
 
   const showHintMenu = (message) => {
     hintMenuText.textContent = message;
     hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
 
     if (window.matchMedia('(max-width: 54rem)').matches) {
       const numpad = document.querySelector('.numpad');
@@ -203,7 +264,17 @@
     showHintMenu('Loading hint…');
 
     try {
-      const response = await fetch("{{ url_for('sudoku_hint', mode=mode, seed=seed) }}");
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('sudoku_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
       hintData = await response.json();
       if (!hintData.success) throw new Error('Hint unavailable');
     } catch (error) {
@@ -216,87 +287,223 @@
     return hintData;
   };
 
-  hintButton.addEventListener('click', async () => {
-    const data = await loadHint();
-    if (!data) return;
+  const renderCandidateView = (record, viewIndex) => {
+    hintRuleTitle.textContent = record.title;
+    candidateGrid.innerHTML = '';
+    const state = viewIndex === 0 ? record.before : record.after;
 
-    cells.forEach(cell => {
-      cell.classList.remove('hint-wrong', 'hint-target');
-    });
+    for (let index = 0; index < 81; index += 1) {
+      const cell = document.createElement('span');
+      cell.className = 'candidate-board-cell';
+      const value = cells[index].textContent.trim();
+      if (value) {
+        cell.textContent = value;
+        cell.classList.add('candidate-board-given');
+      } else {
+        const mini = document.createElement('span');
+        mini.className = 'candidate-board-notes';
+        [...state[index]].sort().forEach(digit => {
+          const note = document.createElement('span');
+          note.textContent = digit;
+          mini.appendChild(note);
+        });
 
-    const incorrectCells = [];
-    cells.forEach(cell => {
-      if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
-
-      const row = Number(cell.dataset.row);
-      const col = Number(cell.dataset.col);
-      const entered = Number(cell.textContent.trim());
-      if (entered !== data.solution[row][col]) {
-        cell.classList.add('hint-wrong');
-        incorrectCells.push(`row ${row + 1}, column ${col + 1}`);
+        if (viewIndex === 1 && record.removed) {
+          record.removed.filter(item => item.index === index).forEach(item => {
+            if (record.before[index].has(item.digit) && !record.after[index].has(item.digit)) {
+              const removed = document.createElement('span');
+              removed.className = 'candidate-board-removed';
+              removed.textContent = item.digit;
+              mini.appendChild(removed);
+            }
+          });
+        }
+        cell.appendChild(mini);
       }
-    });
-
-    if (incorrectCells.length) {
-      showHintMenu(`Incorrect digits: ${incorrectCells.join('; ')}.`);
-      return;
+      candidateGrid.appendChild(cell);
     }
 
-    while (nextStepIndex < data.steps.length) {
-      const step = data.steps[nextStepIndex];
-      nextStepIndex += 1;
+    candidateStateLabel.textContent = viewIndex === 0 ? 'Before' : 'After';
+    candidatePrev.disabled = viewIndex === 0;
+    candidateNext.disabled = viewIndex === 1;
+  };
 
-      const match = /^([ourc])\((\d+),(\d+)\)$/.exec(step);
-      if (!match) continue;
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    hintInDepth.hidden = false;
+    deepRecordIndex = 0;
+    candidateViewIndex = 0;
+    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+  };
 
-      const rule = match[1];
-      const targetIndex = Number(match[2]);
-      const digit = Number(match[3]);
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    candidateViewIndex = 0;
+    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+  });
+  candidateNext.addEventListener('click', () => {
+    candidateViewIndex = 1;
+    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+  });
 
-      if (!['o', 'u', 'r', 'c'].includes(rule)
-        || targetIndex < 0 || targetIndex >= 81
-        || digit < 1 || digit > 9) {
-        continue;
+  let deepRecords = [];
+  let deepDisplayRecords = [];
+  let deepRecordIndex = 0;
+  let candidateViewIndex = 0;
+
+  const cloneCandidateState = (state) => state.map(set => new Set(set));
+
+  const applyAdvancedRule = (step) => {
+    const before = cloneCandidateState(candidates);
+    const changed = new Set();
+    const removed = [];
+    let title = step;
+
+    const removeDigit = (index, digit) => {
+      if (candidates[index].has(digit)) {
+        candidates[index].delete(digit);
+        changed.add(index);
+        removed.push({ index, digit });
       }
+    };
 
-      const target = cells[targetIndex];
-      if (target.textContent.trim() === String(digit)) continue;
-      if (!target.classList.contains('has-notes') && target.textContent.trim()) continue;
-
-      const row = Math.floor(targetIndex / 9);
-      const col = targetIndex % 9;
-      const rowNumber = row + 1;
-      const colNumber = col + 1;
-      let message = '';
-
-      if (rule === 'o') {
-        message = `The only possible digit in this cell is ${digit}.`;
-      } else if (rule === 'u') {
-        message = `This is the only possible place for a ${digit} in this 3×3 box.`;
-      } else if (rule === 'r') {
-        message = `This is the only possible place for a ${digit} in this row.`;
-      } else if (rule === 'c') {
-        message = `This is the only possible place for a ${digit} in this column.`;
+    const nMatch = /^n\(([rcu]),([\d,]+)\)$/.exec(step);
+    if (nMatch) {
+      const type = nMatch[1];
+      const indexes = nMatch[2].split(',').map(Number);
+      if (indexes.length > 0) {
+        let subset = null;
+        const union = new Set();
+        indexes.forEach(index => candidates[index].forEach(digit => union.add(digit)));
+        if (union.size === indexes.length
+          && indexes.every(index => [...candidates[index]].every(digit => union.has(digit)))) {
+          subset = union;
+        }
+        if (!subset) {
+          const after = cloneCandidateState(candidates);
+          const noChange = { changed, newSingletons: [], title: 'Naked subset', before: before, after, removed: [] };
+          deepRecords.push(noChange);
+          return { changed, newSingletons: [], title: noChange.title };
+        }
+        const group = type === 'r'
+          ? rowCells(indexes[0])
+          : type === 'c'
+            ? colCells(indexes[0])
+            : unitCells(indexes[0]);
+        group.forEach(index => {
+          if (indexes.includes(index)) return;
+          subset.forEach(digit => removeDigit(index, digit));
+        });
+        title = `Naked subset: digits ${[...subset].join(', ')}.`;
       }
-
-      target.classList.remove('hint-wrong', 'hint-target', 'has-notes');
-      noteSets.get(target).clear();
-      target.innerHTML = '';
-      target.textContent = String(digit);
-      updateConflicts();
-      select(target);
-      showHintMenu(message);
-      submitCompletion();
-      return;
     }
 
-    showHintMenu('No more available hints.');
-  });
+    const pMatch = /^p\(([^)]*)\)$/.exec(step);
+    if (pMatch) {
+      const indexes = pMatch[1].split(',').filter(Boolean).map(Number);
+      if (indexes.length > 0) {
+        let subset = new Set();
+        indexes.forEach(index => {
+          candidates[index].forEach(digit => subset.add(digit));
+        });
+        indexes.forEach(index => {
+          [...candidates[index]].forEach(digit => {
+            if (!subset.has(digit)) {
+              candidates[index].delete(digit);
+              changed.add(index);
+              removed.push({ index, digit });
+            }
+          });
+        });
+        title = `Locked candidate set: digits ${[...subset].join(', ')}.`;
+      }
+    }
 
-  document.addEventListener('keydown', e => {
-    if (/^[1-9]$/.test(e.key)) put(e.key);
-    if (e.key === 'Backspace' || e.key === 'Delete') put('');
-  });
+    const lMatch = /^l\((\d+),(\d+),(\d+)\)$/.exec(step);
+    if (lMatch) {
+      const digit = lMatch[1];
+      const first = Number(lMatch[2]);
+      const second = Number(lMatch[3]);
+      const unit = unitCells(first);
+      const sameRow = Math.floor(first / 9) === Math.floor(second / 9);
+      const line = sameRow ? rowCells(first) : colCells(first);
+      line.forEach(index => {
+        if (unit.includes(index)) return;
+        removeDigit(index, digit);
+      });
+      title = `Line/box rule: remove ${digit} from the matching row or column.`;
+    }
+
+    const xMatch = /^x\((\d+),([rc]),([\d,]+)\)$/.exec(step);
+    if (xMatch) {
+      const digit = xMatch[1];
+      const type = xMatch[2];
+      const pattern = xMatch[3].split(',').map(Number);
+      const lineSet = type === 'r'
+        ? new Set(pattern.map(index => index % 9))
+        : new Set(pattern.map(index => Math.floor(index / 9)));
+      pattern.forEach(index => {
+        if (type === 'r') {
+          colCells(index).forEach(peer => {
+            if (!pattern.includes(peer) && lineSet.has(peer % 9)) removeDigit(peer, digit);
+          });
+        } else {
+          rowCells(index).forEach(peer => {
+            if (!pattern.includes(peer) && lineSet.has(Math.floor(peer / 9))) removeDigit(peer, digit);
+          });
+        }
+      });
+      title = `X-wing: remove ${digit} from the intersecting cells.`;
+    }
+
+    const yMatch = /^y\((\d+),(\d+),(\d+),(\d+)\)$/.exec(step);
+    if (yMatch) {
+      const digit = yMatch[1];
+      const indexes = [Number(yMatch[2]), Number(yMatch[3]), Number(yMatch[4])];
+      const wing1 = indexes[1];
+      const wing2 = indexes[2];
+      const wing1Peers = new Set([...rowCells(wing1), ...colCells(wing1), ...unitCells(wing1)]);
+      const wing2Peers = new Set([...rowCells(wing2), ...colCells(wing2), ...unitCells(wing2)]);
+      wing1Peers.forEach(index => {
+        if (wing2Peers.has(index) && index !== wing1 && index !== wing2) removeDigit(index, digit);
+      });
+      title = `Y-wing: remove ${digit} from the common peers of the wings.`;
+    }
+
+    const zMatch = /^z\((\d+),([rc]),([\d,]+)\)$/.exec(step);
+    if (zMatch) {
+      const digit = zMatch[1];
+      const type = zMatch[2];
+      const pattern = zMatch[3].split(',').map(Number);
+      if (type === 'r') {
+        const rows = new Set(pattern.map(index => Math.floor(index / 9)));
+        const cols = new Set(pattern.map(index => index % 9));
+        cols.forEach(col => {
+          for (let row = 0; row < 9; row += 1) {
+            const index = row * 9 + col;
+            if (!rows.has(row)) removeDigit(index, digit);
+          }
+        });
+      } else {
+        const rows = new Set(pattern.map(index => Math.floor(index / 9)));
+        const cols = new Set(pattern.map(index => index % 9));
+        rows.forEach(row => {
+          for (let col = 0; col < 9; col += 1) {
+            const index = row * 9 + col;
+            if (!cols.has(col)) removeDigit(index, digit);
+          }
+        });
+      }
+      title = `Swordfish: remove ${digit} from the intersecting lines.`;
+    }
+
+    const after = cloneCandidateState(candidates);
+
+    const newSingletons = [...changed].filter(index => after[index].size === 1 && !cells[index].textContent.trim());
+    deepRecords.push({ title, before, after, removed });
+
+    return { changed, newSingletons, title };
+  };
   const t0 = Date.now(), timer = document.getElementById('timer');
   setInterval(() => {
     elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
@@ -325,5 +532,94 @@
       // The board remains editable if the completion request fails.
     }
   };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      const data = await loadHint();
+      if (!data) return;
+
+      cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target'));
+
+      const incorrectCells = [];
+      cells.forEach((cell, index) => {
+        if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
+        const row = Math.floor(index / 9);
+        const col = index % 9;
+        if (Number(cell.textContent.trim()) !== data.solution[row][col]) {
+          cell.classList.add('hint-wrong');
+          incorrectCells.push(`row ${row + 1}, column ${col + 1}`);
+        }
+      });
+
+      if (incorrectCells.length) {
+        showHintMenu(`Incorrect digits: ${incorrectCells.join('; ')}.`);
+        return;
+      }
+
+      deepRecords = [];
+
+      const placeHintDigit = (targetIndex, digit, message) => {
+        const target = cells[targetIndex];
+        target.classList.remove('hint-wrong', 'hint-target', 'has-notes');
+        noteSets.get(target).clear();
+        target.innerHTML = '';
+        target.textContent = String(digit);
+        rebuildCandidates();
+        updateConflicts();
+        select(target);
+
+        deepDisplayRecords = [...deepRecords];
+        deepRecords = [];
+        showHintMenu(message);
+        if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+        submitCompletion();
+      };
+
+      while (nextStepIndex < data.steps.length) {
+        const step = data.steps[nextStepIndex];
+        nextStepIndex += 1;
+
+        const basicMatch = /^([ourc])\((\d+),(\d+)\)$/.exec(step);
+        if (basicMatch) {
+          const rule = basicMatch[1];
+          const targetIndex = Number(basicMatch[2]);
+          const digit = Number(basicMatch[3]);
+          if (!['o', 'u', 'r', 'c'].includes(rule) || targetIndex < 0 || targetIndex >= 81) continue;
+
+          const target = cells[targetIndex];
+          if (target.textContent.trim() === String(digit)) continue;
+          if (!target.classList.contains('has-notes') && target.textContent.trim()) continue;
+
+          let message = '';
+          if (rule === 'o') message = `The only possible digit in this cell is ${digit}.`;
+          if (rule === 'u') message = `This is the only possible place for a ${digit} in this 3×3 box.`;
+          if (rule === 'r') message = `This is the only possible place for a ${digit} in this row.`;
+          if (rule === 'c') message = `This is the only possible place for a ${digit} in this column.`;
+
+          placeHintDigit(targetIndex, digit, message);
+          return;
+        }
+
+        if (/^[nplxyz]\(/.test(step)) {
+          const result = applyAdvancedRule(step);
+          if (!result) continue;
+
+          if (result.newSingletons.length > 0) {
+            const targetIndex = result.newSingletons[0];
+            const digit = [...candidates[targetIndex]][0];
+            placeHintDigit(targetIndex, digit, `The only possible digit in this cell is ${digit}.`);
+            return;
+          }
+        }
+      }
+
+      deepDisplayRecords = [...deepRecords];
+      deepRecords = [];
+      showHintMenu('No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
 </script>
 {% endblock %}
