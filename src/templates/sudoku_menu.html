@@ -23,7 +23,9 @@
   <h2 id="levels" class="section-title">Or choose a difficulty</h2>
   <div class="level-list">
     {% for key, label, blurb in [
-      ('easy', 'Easy', 'Plenty of starting numbers. Good for a warm-up.')] %}
+      ('easy', 'Easy', 'Plenty of starting numbers. Only basic techniques required.'),
+      ('medium', 'Medium', 'Fewer starting numbers. May require intermediate techniques.'),
+      ('hard', 'Hard', 'Few starting numbers. May required advanced techniques.')] %}
     <a class="level" href="{{ url_for('sudoku_randseed', mode=key) }}">
       <span class="level-name">{{ label }}</span>
       <span class="level-blurb">{{ blurb }}</span>

@@ -29,6 +29,7 @@
 
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="erase">Erase</button>
+      <button type="button" class="btn btn-ghost" id="notes" aria-pressed="false">Notes</button>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <a class="btn btn-ghost" href="{{ url_for('sudoku_menu') }}">Leave game</a>
     </div>
@@ -46,12 +47,33 @@
   let active = null;
   let elapsedSeconds = 0;
   let completionSubmitted = false;
+  let notesEnabled = false;
+
+  const noteSets = new Map(cells.map(cell => [cell, new Set()]));
+
+  const renderNotes = (cell) => {
+    const notes = noteSets.get(cell);
+    if (!notes || notes.size === 0) {
+      cell.classList.remove('has-notes');
+      cell.innerHTML = '';
+      return;
+    }
+
+    cell.classList.add('has-notes');
+    cell.innerHTML = '<div class="cell-notes"></div>';
+    const grid = cell.querySelector('.cell-notes');
+    for (let digit = 1; digit <= 9; digit += 1) {
+      const note = document.createElement('span');
+      note.textContent = notes.has(digit) ? String(digit) : '';
+      grid.appendChild(note);
+    }
+  };
 
   const updateConflicts = () => {
     cells.forEach(cell => cell.classList.remove('conflict'));
 
     cells.forEach((cell, index) => {
-      if (cell.classList.contains('given') || !cell.textContent.trim()) return;
+      if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
 
       const row = Number(cell.dataset.row);
       const col = Number(cell.dataset.col);
@@ -85,15 +107,62 @@
   const put = (v) => {
     if (active && !active.disabled) {
       active.classList.remove('hint-wrong', 'hint-target');
-      active.textContent = v;
-      updateConflicts();
+
+      if (v === '') {
+        noteSets.get(active).clear();
+        active.classList.remove('has-notes');
+        active.innerHTML = '';
+        active.textContent = '';
+        updateConflicts();
+        select(active);
+        return;
+      }
+
+      if (notesEnabled) {
+        if (active.classList.contains('given')
+          || (!active.classList.contains('has-notes') && active.textContent.trim())) return;
+
+        const digit = Number(v);
+        const notes = noteSets.get(active);
+        if (digit >= 1 && digit <= 9) {
+          if (notes.has(digit)) notes.delete(digit);
+          else notes.add(digit);
+        }
+        active.textContent = '';
+        renderNotes(active);
+      } else {
+        noteSets.get(active).clear();
+        active.classList.remove('has-notes');
+        active.innerHTML = '';
+        active.textContent = v;
+        updateConflicts();
+        submitCompletion();
+      }
+
       select(active);
-      submitCompletion();
     }
   };
   cells.forEach(c => c.addEventListener('click', () => select(c)));
   document.querySelectorAll('.key').forEach(k => k.addEventListener('click', () => put(k.dataset.num)));
-  document.getElementById('erase').addEventListener('click', () => put(''));
+
+  const notesButton = document.getElementById('notes');
+  notesButton.addEventListener('click', () => {
+    notesEnabled = !notesEnabled;
+    notesButton.setAttribute('aria-pressed', String(notesEnabled));
+    notesButton.classList.toggle('active', notesEnabled);
+  });
+
+  document.getElementById('erase').addEventListener('click', () => {
+    if (active && !active.disabled) {
+      active.classList.remove('hint-wrong', 'hint-target');
+      noteSets.get(active).clear();
+      active.classList.remove('has-notes');
+      active.innerHTML = '';
+      active.textContent = '';
+      updateConflicts();
+      select(active);
+    }
+  });
 
   let hintData = null;
   let nextStepIndex = 0;
@@ -157,7 +226,7 @@
 
     const incorrectCells = [];
     cells.forEach(cell => {
-      if (cell.classList.contains('given') || !cell.textContent.trim()) return;
+      if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
 
       const row = Number(cell.dataset.row);
       const col = Number(cell.dataset.col);
@@ -192,7 +261,7 @@
 
       const target = cells[targetIndex];
       if (target.textContent.trim() === String(digit)) continue;
-      if (target.textContent.trim()) continue;
+      if (!target.classList.contains('has-notes') && target.textContent.trim()) continue;
 
       const row = Math.floor(targetIndex / 9);
       const col = targetIndex % 9;
@@ -210,7 +279,9 @@
         message = `This is the only possible place for a ${digit} in this column.`;
       }
 
-      target.classList.remove('hint-wrong', 'hint-target');
+      target.classList.remove('hint-wrong', 'hint-target', 'has-notes');
+      noteSets.get(target).clear();
+      target.innerHTML = '';
       target.textContent = String(digit);
       updateConflicts();
       select(target);
@@ -234,7 +305,7 @@
 
   const submitCompletion = async () => {
     if (completionSubmitted) return;
-    if (cells.some(cell => !cell.textContent.trim())) return;
+    if (cells.some(cell => cell.classList.contains('has-notes') || !cell.textContent.trim())) return;
 
     const solution = cells.map(cell => cell.textContent.trim()).join('');
 

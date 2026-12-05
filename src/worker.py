@@ -25,9 +25,9 @@ class GameType(Enum):
 
 
 
-game_type_seed_amounts = {GameType.SUDOKU_EASY : 40,
-                        GameType.SUDOKU_MEDIUM : 0,
-                        GameType.SUDOKU_HARD : 0}
+game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
+                        GameType.SUDOKU_MEDIUM : 56,
+                        GameType.SUDOKU_HARD : 158}
 
 
 def get_db():
