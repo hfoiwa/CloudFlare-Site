@@ -38,7 +38,6 @@
       <p class="hint-menu-text" id="hint-menu-text"></p>
       <div class="hint-in-depth" id="hint-in-depth" hidden>
         <div class="hint-rule-title" id="hint-rule-title"></div>
-        <div class="candidate-grid" id="candidate-grid"></div>
         <div class="candidate-nav">
           <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
           <span id="candidate-state-label">Before</span>
@@ -51,16 +50,38 @@
   </aside>
 </div>
 
+<style>
+  .cell-notes .candidate-board-removing {
+    color: #fff;
+    background: #d9534f;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  .cell-notes .candidate-board-removed {
+    color: #d9534f;
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+</style>
+
 <script>
   // Minimal input handling so the layout is usable. Replace with real game logic.
   const cells = Array.from(document.querySelectorAll('.cell'));
   let active = null;
   let elapsedSeconds = 0;
   let completionSubmitted = false;
+  let deepInDepthActive = false;
   let notesEnabled = false;
   const noteSets = new Map(cells.map(cell => [cell, new Set()]));
 
   let candidates = Array.from({ length: 81 }, () => new Set('123456789'));
+
+  // Eliminations found by advanced hint rules ("index:digit"). They are kept so that
+  // rebuilding the candidates after a placement does not throw them away.
+  const hintEliminations = new Set();
+
+  // A cell showing notes has digit text inside it, so textContent is NOT a placed value there.
+  const cellValue = (cell) => (cell.classList.contains('has-notes') ? '' : cell.textContent.trim());
 
   const rowCells = (index) => {
     const row = Math.floor(index / 9);
@@ -84,18 +105,22 @@
     candidates = Array.from({ length: 81 }, () => new Set('123456789'));
 
     cells.forEach((cell, index) => {
-      const value = cell.textContent.trim();
+      const value = cellValue(cell);
       if (!value) return;
       candidates[index] = new Set([value]);
     });
 
     cells.forEach((cell, index) => {
-      if (cell.classList.contains('has-notes')) return;
-      const value = cell.textContent.trim();
+      const value = cellValue(cell);
       if (!value) return;
       const peers = new Set([...rowCells(index), ...colCells(index), ...unitCells(index)]);
       peers.delete(index);
       peers.forEach(peer => candidates[peer].delete(value));
+    });
+
+    hintEliminations.forEach(key => {
+      const [index, digit] = key.split(':');
+      if (!cellValue(cells[Number(index)])) candidates[Number(index)].delete(digit);
     });
   };
 
@@ -130,7 +155,7 @@
       const value = cell.textContent.trim();
 
       const contradicts = cells.some((other, otherIndex) => {
-        if (otherIndex === index || other.textContent.trim() !== value) return false;
+        if (otherIndex === index || cellValue(other) !== value) return false;
         const otherRow = Number(other.dataset.row);
         const otherCol = Number(other.dataset.col);
         const sameRow = row === otherRow;
@@ -145,6 +170,8 @@
   };
 
   const select = (el) => {
+    if (deepInDepthActive) return;
+
     active = el;
     cells.forEach(c => c.classList.remove('selected', 'peer'));
     if (!el) return;
@@ -155,6 +182,8 @@
     });
   };
   const put = (v) => {
+    if (deepInDepthActive) return;
+
     if (active && !active.disabled) {
       active.classList.remove('hint-wrong', 'hint-target');
 
@@ -224,7 +253,6 @@
   const hintClose = document.getElementById('hint-close');
   const hintInDepth = document.getElementById('hint-in-depth');
   const hintRuleTitle = document.getElementById('hint-rule-title');
-  const candidateGrid = document.getElementById('candidate-grid');
   const candidatePrev = document.getElementById('candidate-prev');
   const candidateNext = document.getElementById('candidate-next');
   const candidateStateLabel = document.getElementById('candidate-state-label');
@@ -254,6 +282,44 @@
   };
 
   hintClose.addEventListener('click', () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        const baseline = deepBaselineBoard[index];
+
+        if (baseline.given) return;
+
+        noteSets.get(cell).clear();
+
+        if (baseline.hasNotes) {
+          baseline.notes.forEach(digit => noteSets.get(cell).add(digit));
+          if (baseline.notes.size > 0) {
+            renderNotes(cell);
+          } else {
+            cell.classList.remove('has-notes');
+            cell.innerHTML = '';
+            cell.textContent = '';
+          }
+          return;
+        }
+
+        if (baseline.text) {
+          cell.classList.remove('has-notes');
+          cell.innerHTML = '';
+          cell.textContent = baseline.text;
+          return;
+        }
+
+        cell.classList.remove('has-notes');
+        cell.innerHTML = '';
+        cell.textContent = '';
+      });
+
+      rebuildCandidates();
+      deepBaselineBoard = null;
+    }
+
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
     hintMenu.hidden = true;
   });
 
@@ -287,69 +353,107 @@
     return hintData;
   };
 
-  const renderCandidateView = (record, viewIndex) => {
+  let deepRecords = [];
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  const renderMainBoardCandidates = (record, viewIndex) => {
     hintRuleTitle.textContent = record.title;
-    candidateGrid.innerHTML = '';
     const state = viewIndex === 0 ? record.before : record.after;
 
-    for (let index = 0; index < 81; index += 1) {
-      const cell = document.createElement('span');
-      cell.className = 'candidate-board-cell';
-      const value = cells[index].textContent.trim();
-      if (value) {
-        cell.textContent = value;
-        cell.classList.add('candidate-board-given');
-      } else {
-        const mini = document.createElement('span');
-        mini.className = 'candidate-board-notes';
-        [...state[index]].sort().forEach(digit => {
-          const note = document.createElement('span');
-          note.textContent = digit;
-          mini.appendChild(note);
-        });
-
-        if (viewIndex === 1 && record.removed) {
-          record.removed.filter(item => item.index === index).forEach(item => {
-            if (record.before[index].has(item.digit) && !record.after[index].has(item.digit)) {
-              const removed = document.createElement('span');
-              removed.className = 'candidate-board-removed';
-              removed.textContent = item.digit;
-              mini.appendChild(removed);
-            }
-          });
-        }
-        cell.appendChild(mini);
+    cells.forEach((cell, index) => {
+      const placedValue = cell.textContent.trim();
+      const baselineCell = deepBaselineBoard ? deepBaselineBoard[index] : null;
+      if (cell.classList.contains('given')
+        || (placedValue && !(baselineCell?.hasNotes) && !cell.classList.contains('has-notes'))) {
+        return;
       }
-      candidateGrid.appendChild(cell);
-    }
 
-    candidateStateLabel.textContent = viewIndex === 0 ? 'Before' : 'After';
-    candidatePrev.disabled = viewIndex === 0;
-    candidateNext.disabled = viewIndex === 1;
+      const visibleDigits = new Set(state[index]);
+      const removedDigits = new Set(
+        (record.removed || []).filter(item => item.index === index).map(item => String(item.digit))
+      );
+
+      noteSets.get(cell).clear();
+      visibleDigits.forEach(digit => noteSets.get(cell).add(Number(digit)));
+      cell.classList.add('has-notes');
+      cell.innerHTML = '';
+      cell.textContent = '';
+
+      const grid = document.createElement('div');
+      grid.className = 'cell-notes';
+      for (let digit = 1; digit <= 9; digit += 1) {
+        const note = document.createElement('span');
+        if (removedDigits.has(String(digit))) {
+          // Before: highlight what is about to be removed. After: show it struck through.
+          note.textContent = String(digit);
+          note.className = viewIndex === 0 ? 'candidate-board-removing' : 'candidate-board-removed';
+        } else if (visibleDigits.has(String(digit))) {
+          note.textContent = String(digit);
+        }
+        grid.appendChild(note);
+      }
+      cell.appendChild(grid);
+    });
+
+    const label = viewIndex === 0 ? 'Before' : 'After';
+    candidateStateLabel.textContent = `${label}${deepDisplayRecords.length > 1 ? ` · ${deepTimelineIndex + 1}/${deepTimeline.length}` : ''}`;
   };
 
   const showInDepthHint = () => {
     if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+
+    deepBaselineBoard = cells.map((cell, index) => {
+      const hasNotes = cell.classList.contains('has-notes');
+      return {
+        text: hasNotes ? '' : cell.textContent.trim(),
+        given: cell.classList.contains('given'),
+        hasNotes,
+        notes: new Set(noteSets.get(cell))
+      };
+    });
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      deepTimeline.push({ record, viewIndex: 0 });
+      deepTimeline.push({ record, viewIndex: 1 });
+    });
+
+    deepTimelineIndex = 0;
+    const first = deepTimeline[0];
+    hintRuleTitle.textContent = first.record.title;
     hintInDepth.hidden = false;
-    deepRecordIndex = 0;
-    candidateViewIndex = 0;
-    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+    hintDeep.hidden = true;
+    renderMainBoardCandidates(first.record, first.viewIndex);
+
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
   };
 
   hintDeep.addEventListener('click', showInDepthHint);
   candidatePrev.addEventListener('click', () => {
-    candidateViewIndex = 0;
-    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      const state = deepTimeline[deepTimelineIndex];
+      hintRuleTitle.textContent = state.record.title;
+      renderMainBoardCandidates(state.record, state.viewIndex);
+      candidatePrev.disabled = deepTimelineIndex === 0;
+      candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+    }
   });
   candidateNext.addEventListener('click', () => {
-    candidateViewIndex = 1;
-    renderCandidateView(deepDisplayRecords[deepRecordIndex], candidateViewIndex);
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      const state = deepTimeline[deepTimelineIndex];
+      hintRuleTitle.textContent = state.record.title;
+      renderMainBoardCandidates(state.record, state.viewIndex);
+      candidatePrev.disabled = deepTimelineIndex === 0;
+      candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+    }
   });
-
-  let deepRecords = [];
-  let deepDisplayRecords = [];
-  let deepRecordIndex = 0;
-  let candidateViewIndex = 0;
 
   const cloneCandidateState = (state) => state.map(set => new Set(set));
 
@@ -362,6 +466,7 @@
     const removeDigit = (index, digit) => {
       if (candidates[index].has(digit)) {
         candidates[index].delete(digit);
+        hintEliminations.add(`${index}:${digit}`);
         changed.add(index);
         removed.push({ index, digit });
       }
@@ -410,6 +515,7 @@
           [...candidates[index]].forEach(digit => {
             if (!subset.has(digit)) {
               candidates[index].delete(digit);
+              hintEliminations.add(`${index}:${digit}`);
               changed.add(index);
               removed.push({ index, digit });
             }
@@ -499,7 +605,7 @@
 
     const after = cloneCandidateState(candidates);
 
-    const newSingletons = [...changed].filter(index => after[index].size === 1 && !cells[index].textContent.trim());
+    const newSingletons = [...changed].filter(index => after[index].size === 1 && !cellValue(cells[index]));
     deepRecords.push({ title, before, after, removed });
 
     return { changed, newSingletons, title };
@@ -568,7 +674,7 @@
         updateConflicts();
         select(target);
 
-        deepDisplayRecords = [...deepRecords];
+        deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
         deepRecords = [];
         showHintMenu(message);
         if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
@@ -587,8 +693,7 @@
           if (!['o', 'u', 'r', 'c'].includes(rule) || targetIndex < 0 || targetIndex >= 81) continue;
 
           const target = cells[targetIndex];
-          if (target.textContent.trim() === String(digit)) continue;
-          if (!target.classList.contains('has-notes') && target.textContent.trim()) continue;
+          if (cellValue(target)) continue;
 
           let message = '';
           if (rule === 'o') message = `The only possible digit in this cell is ${digit}.`;
@@ -613,12 +718,22 @@
         }
       }
 
-      deepDisplayRecords = [...deepRecords];
+      deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
       deepRecords = [];
       showHintMenu('No more available hints.');
       if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
     } catch (error) {
       showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (deepInDepthActive) return;
+
+    if (/^[1-9]$/.test(event.key)) {
+      put(event.key);
+    } else if (event.key === 'Backspace' || event.key === 'Delete') {
+      put('');
     }
   });
 </script>

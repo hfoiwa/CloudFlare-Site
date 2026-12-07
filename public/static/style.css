@@ -148,4 +148,4 @@ a { color: var(--teal); }
 .candidate-prev, .candidate-next { border: 2px solid var(--ink); border-radius: var(--radius); background: var(--surface); color: var(--ink); padding: .35rem .6rem; }
 .candidate-prev:disabled, .candidate-next:disabled { opacity: .45; }
 .hint-deep { position: absolute; left: .75rem; bottom: .75rem; border: 2px solid var(--ink); border-radius: var(--radius); background: var(--surface); color: var(--ink); padding: .45rem .65rem; font-weight: 700; }
-.candidate-board-removed { grid-column: auto; color: #991b1b; text-decoration: line-through; opacity: .85; }
+.candidate-board-removed { grid-column: auto; color: #991b1b; text-decoration: line-through; text-decoration-style: dashed; opacity: 1; }
