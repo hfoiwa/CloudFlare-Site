@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import secrets
 import random
+from collections import Counter
 
 from enum import Enum
 
@@ -22,12 +23,18 @@ class GameType(Enum):
     SUDOKU_EASY = 0
     SUDOKU_MEDIUM = 1
     SUDOKU_HARD = 2
+    SUGURU_EASY = 3
+    SUGURU_MEDIUM = 4
+    SUGURU_HARD = 5
 
 
 
 game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.SUDOKU_MEDIUM : 56,
-                        GameType.SUDOKU_HARD : 158}
+                        GameType.SUDOKU_HARD : 158,
+                        GameType.SUGURU_EASY : 48,
+                        GameType.SUGURU_MEDIUM : 34,
+                        GameType.SUGURU_HARD : 42}
 
 
 def get_db():
@@ -330,6 +337,204 @@ def sudoku_hint(mode="", seed=""):
 
     return {"success" : True, "solution" : board, "steps" : steps}
 
+# ---------------------------------------------------------------------------
+# Suguru
+#
+# Puzzle files (assets/SUGURU_<MODE>.txt) hold one puzzle per line, space separated:
+#   rows cols <rows*cols start digits> <rows*cols region ids> <rows*cols solution digits> <steps...>
+# Cells are stored row by row, region ids start at 1 and 0 means an empty start cell.
+# ---------------------------------------------------------------------------
+
+SUGURU_MODES = ("easy", "medium", "hard")
+
+
+def fetch_asset_lines(filename):
+    assets = request.environ["workers.env"].ASSETS
+    asset_response = ffi.run_sync(assets.fetch(f"https://assets.local/{filename}"))
+    if not getattr(asset_response, "ok", True):
+        return []
+    body = ffi.run_sync(asset_response.bytes()).decode("utf-8")
+    return body.splitlines()
+
+
+def parse_suguru_line(line):
+    tokens = line.split()
+    if len(tokens) < 2 or not tokens[0].isdigit() or not tokens[1].isdigit():
+        return None
+
+    rows = int(tokens[0])
+    cols = int(tokens[1])
+    total = rows * cols
+    if rows <= 0 or cols <= 0 or len(tokens) < 2 + total * 3:
+        return None
+
+    start = tokens[2:2 + total]
+    regions = tokens[2 + total:2 + total * 2]
+    solution = tokens[2 + total * 2:2 + total * 3]
+    steps = tokens[2 + total * 3:]
+
+    if not all(t.isdigit() and len(t) == 1 for t in start + solution):
+        return None
+    if not all(t.isdigit() and int(t) >= 1 for t in regions):
+        return None
+
+    return {
+        "rows": rows,
+        "cols": cols,
+        "start": [int(t) for t in start],
+        "regions": [int(t) - 1 for t in regions],
+        "solution": solution,
+        "steps": steps,
+    }
+
+
+def load_suguru_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in SUGURU_MODES or not seed.isdigit():
+        return None
+
+    game_type = f"SUGURU_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+
+    puzzle = parse_suguru_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+
+
+@app.get("/game/suguru")
+def suguru_menu():
+    return render_template("suguru_menu.html", modes=SUGURU_MODES)
+
+
+@app.get("/game/suguru/<mode>")
+def suguru_randseed(mode=""):
+    if mode not in SUGURU_MODES:
+        return redirect("/game/suguru")
+
+    lines = fetch_asset_lines(f"SUGURU_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_suguru_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/suguru")
+
+    return redirect(f"/game/suguru/{mode}/{random.choice(valid_seeds)}")
+
+
+@app.route("/game/suguru/<mode>/<seed>", methods=["GET", "POST"])
+def suguru_ingame(mode="", seed=""):
+    loaded = load_suguru_puzzle(mode, seed)
+
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/suguru")
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != rows * cols:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if submitted_solution != "".join(puzzle["solution"]):
+            return {"success": False, "reason": "incorrect_solution"}
+
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+
+        return {"success": True}
+
+    start = puzzle["start"]
+    region_ids = puzzle["regions"]
+
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "label": mode.capitalize(),
+        "rows": rows,
+        "cols": cols,
+        "board": [start[r * cols:(r + 1) * cols] for r in range(rows)],
+        "regions": [region_ids[r * cols:(r + 1) * cols] for r in range(rows)],
+        "regions_flat": region_ids,
+        "max_digit": max(Counter(region_ids).values()),
+        "puzzle_id": intseed,
+    }
+
+    return render_template("suguru_ingame.html", **page_data)
+
+
+@app.get("/game/suguru/<mode>/<seed>/hint")
+def suguru_hint(mode="", seed=""):
+    loaded = load_suguru_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+
+    solution = puzzle["solution"]
+    board = [[int(solution[r * cols + c]) for c in range(cols)] for r in range(rows)]
+
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
 def format_completion_time(seconds):
     seconds = max(0, int(seconds))
     minutes, remaining = divmod(seconds, 60)
@@ -355,10 +560,15 @@ def profile():
     recent = []
     for row in rows:
         game_type = str(row.get("game_type", "SUDOKU_EASY")).upper()
-        difficulty = game_type.removeprefix("SUDOKU_").title()
+        if game_type.startswith("SUGURU_"):
+            game_name = "Suguru"
+            difficulty = game_type.removeprefix("SUGURU_").title()
+        else:
+            game_name = "Sudoku"
+            difficulty = game_type.removeprefix("SUDOKU_").title()
         completed_at = str(row.get("completed_at", ""))
         recent.append({
-            "game": "Sudoku",
+            "game": game_name,
             "difficulty": difficulty,
             "time": format_completion_time(row.get("completion_time", 0)),
             "date": completed_at,

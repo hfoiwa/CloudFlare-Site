@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Suguru · Puzzle Desk{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{ url_for('index') }}">Games</a> / Suguru</nav>
+
+<section class="intro">
+  <h1>Suguru</h1>
+  <p class="lead">Choose a difficulty, or play the puzzle everyone else is solving today.</p>
+</section>
+
+<section class="daily">
+  <div>
+    <h2>Daily challenge</h2>
+    <p>{{ today or 'Today' }}'s puzzle is the same for every player.
+      {% if daily_completed %}You've finished it. Come back tomorrow.{% endif %}</p>
+  </div>
+  <a class="btn" href="{{ url_for('suguru_randseed', mode='easy') }}">
+    {% if daily_completed %}Replay daily{% else %}Play daily{% endif %}
+  </a>
+</section>
+
+<section aria-labelledby="levels">
+  <h2 id="levels" class="section-title">Or choose a difficulty</h2>
+  <div class="level-list">
+    {% for key, label, blurb in [
+      ('easy', 'Easy', 'Small grid. Only basic techniques required.'),
+      ('medium', 'Medium', 'Medium grid. May require intermediate techniques.'),
+      ('hard', 'Hard', 'Large grid. May required advanced techniques.')] %}
+    <a class="level" href="{{ url_for('suguru_randseed', mode=key) }}">
+      <span class="level-name">{{ label }}</span>
+      <span class="level-blurb">{{ blurb }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

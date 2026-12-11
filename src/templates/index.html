@@ -6,8 +6,27 @@
   <p class="lead">Quiet, ad-free logic games. Play at your own pace or take on today's daily.</p>
 </section>
 
-{# Add a game by appending to `games` in Flask: {name, description, endpoint, preview} #}
-{% set games = games or [{'name': 'Sudoku', 'description': 'Fill every row, column and box with 1 to 9.', 'endpoint': 'sudoku_menu', 'preview': 'sudoku'}] %}
+<style>
+  /* Suguru card preview: a 3x3 snippet with thick region borders */
+  .preview-suguru {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .preview-suguru span.reg-r { border-right: 3px solid currentColor; }
+  .preview-suguru span.reg-b { border-bottom: 3px solid currentColor; }
+</style>
+
+{% set games = [
+  {'name': 'Sudoku', 'description': 'Fill every row, column and box with 1 to 9.', 'endpoint': 'sudoku_menu', 'preview': 'sudoku'},
+  {'name': 'Suguru', 'description': "Fill each region of size N with 1 to N. Touching cells can't match.", 'endpoint': 'suguru_menu', 'preview': 'suguru'}
+] %}
+
+{# digit, thick right border, thick bottom border #}
+{% set suguru_preview = [
+  (1, false, false), ('', true, true), (2, false, false),
+  ('', true, true), (3, false, true), ('', false, true),
+  ('', false, false), (1, false, false), ('', false, false)
+] %}
 
 <section class="game-grid" aria-label="Games">
   {% for game in games %}
@@ -15,6 +34,8 @@
     <div class="preview preview-{{ game.preview }}" aria-hidden="true">
       {% if game.preview == 'sudoku' %}
         {% for n in [5,3,'',7,'','',1,'',9] %}<span>{{ n }}</span>{% endfor %}
+      {% elif game.preview == 'suguru' %}
+        {% for n, right, bottom in suguru_preview %}<span{% if right or bottom %} class="{% if right %}reg-r{% endif %}{% if right and bottom %} {% endif %}{% if bottom %}reg-b{% endif %}"{% endif %}>{{ n }}</span>{% endfor %}
       {% endif %}
     </div>
     <h2>{{ game.name }}</h2>
