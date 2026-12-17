@@ -1,0 +1,1058 @@
+{% extends "base.html" %}
+{% block title %}Tents &amp; Trees · {{ label or 'Game' }}{% endblock %}
+{% block content %}
+{# Expects: rows, cols, trees (flat list, 1 = tree), row_counts, col_counts, label, mode, seed #}
+<style>
+  /* Board: a count column on the left, a count row on top, cells in between. */
+  .tt-board {
+    display: grid;
+    grid-template-columns: auto repeat(var(--cols), 1fr);
+    grid-template-rows: auto repeat(var(--rows), auto);
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .tt-count {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.6em;
+    padding: 0.15em 0.45em;
+    font-weight: 600;
+    font-size: 0.95rem;
+    user-select: none;
+  }
+  .tt-count.done { opacity: 0.35; }
+  .tt-count.over { color: #d9534f; opacity: 1; }
+
+  .tt-board .cell {
+    position: relative;
+    aspect-ratio: 1;
+    min-width: 0;
+    padding: 0;
+  }
+  .tt-board .cell::before {
+    content: '';
+    position: absolute;
+    inset: 12%;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: contain;
+    pointer-events: none;
+  }
+  .tt-board .cell.tree::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='12,1.5 6.5,9 9,9 4.5,16 19.5,16 15,9 17.5,9' fill='%232e8b57'/%3E%3Crect x='10.5' y='16' width='3' height='6' fill='%238b5a2b'/%3E%3C/svg%3E");
+  }
+  .tt-board .cell.tent::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='12,3 2,20 22,20' fill='%23e67e22'/%3E%3Cpolygon points='12,10 8,20 16,20' fill='%239c4a0a'/%3E%3C/svg%3E");
+  }
+  /* "No tent" marks */
+  .tt-board .cell.grass::before,
+  .tt-board .cell.f-pending::before {
+    content: '×';
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(0.9rem, 3vw, 1.5rem);
+    line-height: 1;
+    color: #8a8f98;
+  }
+  .tt-board .cell.conflict { background-color: rgba(217, 83, 79, 0.28); }
+  .tt-board .cell.hint-wrong {
+    background-color: rgba(217, 83, 79, 0.28);
+    outline: 2px solid #d9534f;
+    outline-offset: -2px;
+  }
+
+  /* Hint highlights */
+  .cell.hint-relevant {
+    background-color: rgba(255, 193, 7, 0.28);
+    outline: 2px solid rgba(255, 160, 0, 0.55);
+    outline-offset: -2px;
+  }
+  .cell.hint-contradiction {
+    background-color: rgba(217, 83, 79, 0.35);
+    outline: 2px solid rgba(217, 83, 79, 0.85);
+    outline-offset: -2px;
+  }
+  .tt-board .cell.hint-target { background-color: #f4d03f !important; }
+
+  /* In-depth views: f-new = just changed, f-pending = about to change,
+     f-sim = follows from the assumption, f-assumed = the assumed cell */
+  .tt-board .cell.grass.f-new::before { color: #d9534f; font-weight: 800; }
+  .tt-board .cell.tent.f-new { background-color: rgba(46, 204, 113, 0.3); }
+  .tt-board .cell.f-pending {
+    outline: 2px dashed rgba(217, 83, 79, 0.85);
+    outline-offset: -3px;
+  }
+  .tt-board .cell.f-pending::before { color: #d9534f; }
+  .tt-board .cell.f-sim { background-color: rgba(42, 111, 219, 0.18); }
+  .tt-board .cell.f-assumed {
+    outline: 2px solid #c0392b;
+    outline-offset: -2px;
+  }
+
+  .hint-menu { overflow-y: auto; }
+  .hint-rule-explain {
+    margin: 0.4rem 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+</style>
+
+<div class="game-layout">
+  <section class="board-wrap">
+    <div class="board tt-board" id="board" role="grid" aria-label="Tents and trees board" style="--rows: {{ rows }}; --cols: {{ cols }};">
+      <span class="tt-corner" aria-hidden="true"></span>
+      {% for count in col_counts %}<span class="tt-count" data-line="{{ rows + loop.index0 }}" aria-label="Column {{ loop.index }}: {{ count }} tents">{{ count }}</span>{% endfor %}
+      {% for r in range(rows) %}
+        <span class="tt-count" data-line="{{ r }}" aria-label="Row {{ r + 1 }}: {{ row_counts[r] }} tents">{{ row_counts[r] }}</span>
+        {% for c in range(cols) %}{% set i = r * cols + c %}
+        <button type="button" role="gridcell" class="cell{% if trees[i] %} tree{% endif %}"
+          data-row="{{ r }}" data-col="{{ c }}" aria-label="Row {{ r + 1 }}, column {{ c + 1 }}{% if trees[i] %}, tree{% endif %}"
+          {% if trees[i] %}disabled{% endif %}></button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="status">
+      <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
+      <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="numpad" role="group" aria-label="Tools">
+      <button type="button" class="key" data-tool="tent" aria-pressed="true">Tent</button>
+      <button type="button" class="key" data-tool="grass" aria-pressed="false">No tent</button>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <a class="btn btn-ghost" href="{{ url_for('tentsandtrees_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <p class="hint-rule-explain" id="hint-rule-explain"></p>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+  const ROWS = {{ rows }};
+  const COLS = {{ cols }};
+  const TREE = {{ trees | tojson }};
+  const ROW_COUNTS = {{ row_counts | tojson }};
+  const COL_COUNTS = {{ col_counts | tojson }};
+  const LINE_COUNTS = [...ROW_COUNTS, ...COL_COUNTS];
+
+  const cells = Array.from(document.querySelectorAll('.cell'));
+  const countEls = [];
+  document.querySelectorAll('.tt-count').forEach(el => { countEls[Number(el.dataset.line)] = el; });
+
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
+  let deepInDepthActive = false;
+
+  // ---- Board geometry -------------------------------------------------------
+  // Cells next to each other along an edge: a tent has to be next to its tree in one of these.
+  const adjacentCells = cells.map((_, index) => {
+    const row = Math.floor(index / COLS);
+    const col = index % COLS;
+    const result = [];
+    if (row > 0) result.push(index - COLS);
+    if (row < ROWS - 1) result.push(index + COLS);
+    if (col > 0) result.push(index - 1);
+    if (col < COLS - 1) result.push(index + 1);
+    return result;
+  });
+
+  // Cells touching in any direction, diagonals included: tents can't be placed like this.
+  const neighborCells = (index) => {
+    const row = Math.floor(index / COLS);
+    const col = index % COLS;
+    const result = [];
+    for (let r = Math.max(0, row - 1); r <= Math.min(ROWS - 1, row + 1); r += 1) {
+      for (let c = Math.max(0, col - 1); c <= Math.min(COLS - 1, col + 1); c += 1) {
+        if (r * COLS + c !== index) result.push(r * COLS + c);
+      }
+    }
+    return result;
+  };
+  const neighborList = cells.map((_, index) => neighborCells(index));
+
+  // Lines are the rows followed by the columns.
+  const lineCells = [];
+  for (let r = 0; r < ROWS; r += 1) lineCells.push(Array.from({ length: COLS }, (_, c) => r * COLS + c));
+  for (let c = 0; c < COLS; c += 1) lineCells.push(Array.from({ length: ROWS }, (_, r) => r * COLS + c));
+
+  const cellTrees = adjacentCells.map(list => list.filter(adjacent => TREE[adjacent] === 1));
+  const treeCells = cells.map((_, index) => index).filter(index => TREE[index] === 1);
+
+  const cellName = (index) => `R${Math.floor(index / COLS) + 1}C${(index % COLS) + 1}`;
+  const listCells = (indexes) => (indexes.length <= 6
+    ? indexes.map(cellName).join(', ')
+    : `${indexes.slice(0, 6).map(cellName).join(', ')} and ${indexes.length - 6} more`);
+  const lineName = (line) => (line < ROWS ? `row ${line + 1}` : `column ${line - ROWS + 1}`);
+  const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+  const tentCount = (n) => `${n} ${n === 1 ? 'tent' : 'tents'}`;
+
+  // ---- Board state ------------------------------------------------------------
+  // The player marks cells as "tent" or "no tent" (class "tent" / "grass").
+  // A solver grid uses "0" = open, "1" = tree, "2" = tent and "3" = no tent.
+  const hasTent = (index) => cells[index].classList.contains('tent');
+
+  // Cells ruled out by hint steps. They are kept so later steps still work after a rebuild.
+  const hintEliminations = new Set();
+
+  const buildGrid = () => {
+    const grid = cells.map((cell, index) => (TREE[index] ? '1' : (hasTent(index) ? '2' : '0')));
+    // Tents can only be next to trees.
+    grid.forEach((state, index) => { if (state === '0' && cellTrees[index].length === 0) grid[index] = '3'; });
+    // A tent rules out every cell around it.
+    grid.forEach((state, index) => {
+      if (state === '2') neighborList[index].forEach(other => { if (grid[other] === '0') grid[other] = '3'; });
+    });
+    cells.forEach((cell, index) => {
+      if (grid[index] === '0' && cell.classList.contains('grass')) grid[index] = '3';
+    });
+    hintEliminations.forEach(index => { if (grid[index] === '0') grid[index] = '3'; });
+    return grid;
+  };
+
+  const clearHintHighlights = () => {
+    cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'hint-contradiction'));
+  };
+
+  const updateConflicts = () => {
+    cells.forEach((cell, index) => {
+      let conflict = false;
+      if (hasTent(index)) {
+        conflict = cellTrees[index].length === 0 || neighborList[index].some(other => hasTent(other));
+      }
+      cell.classList.toggle('conflict', conflict);
+    });
+  };
+
+  const updateCounts = () => {
+    LINE_COUNTS.forEach((count, line) => {
+      const placed = lineCells[line].filter(hasTent).length;
+      countEls[line].classList.toggle('done', placed === count);
+      countEls[line].classList.toggle('over', placed > count);
+    });
+  };
+
+  // ---- Solver (mirrors the rules in tentsandtreessolver.py) -----------------------
+  const placeTent = (grid, cell) => {
+    grid[cell] = '2';
+    neighborList[cell].forEach(other => { if (grid[other] === '0') grid[other] = '3'; });
+  };
+
+  const lineState = (grid, line) => {
+    let placed = 0;
+    const undecided = [];
+    lineCells[line].forEach(cell => {
+      if (grid[cell] === '2') placed += 1;
+      else if (grid[cell] === '0') undecided.push(cell);
+    });
+    return { placed, undecided };
+  };
+
+  // The most tents that still fit in a line: a group of n open cells has room for (n + 1) / 2.
+  const lineCapacity = (grid, line) => {
+    let capacity = 0;
+    let run = 0;
+    for (const cell of lineCells[line]) {
+      if (grid[cell] === '0') {
+        run += 1;
+      } else {
+        capacity += (run + 1) >> 1;
+        run = 0;
+      }
+    }
+    return capacity + ((run + 1) >> 1);
+  };
+
+  // Gives every tent its own tree next to it.
+  const matchTents = (tents) => {
+    const owner = new Map();
+    for (const tent of tents) {
+      const seen = new Set();
+      const assign = (current) => {
+        for (const tree of cellTrees[current]) {
+          if (!seen.has(tree)) {
+            seen.add(tree);
+            if (!owner.has(tree) || assign(owner.get(tree))) {
+              owner.set(tree, current);
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      if (!assign(tent)) return { ok: false, tent, seen, owner };
+    }
+    return { ok: true, owner };
+  };
+
+  // Checks that every tree can still get its own tent. Returns the trees and cells that stop it.
+  const treeBlockers = (grid) => {
+    const owner = new Map();
+    for (const tree of treeCells) {
+      const seen = new Set();
+      const assign = (current) => {
+        for (const cell of adjacentCells[current]) {
+          if ((grid[cell] === '0' || grid[cell] === '2') && !seen.has(cell)) {
+            seen.add(cell);
+            if (!owner.has(cell) || assign(owner.get(cell))) {
+              owner.set(cell, current);
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+      if (!assign(tree)) {
+        const blocked = new Set([tree]);
+        seen.forEach(cell => blocked.add(owner.get(cell)));
+        return { trees: [...blocked], cells: [...seen] };
+      }
+    }
+    return null;
+  };
+
+  // A contradiction is a line with too many tents or without room for the ones it needs,
+  // or tents and trees that can't be paired up.
+  const findContradiction = (grid) => {
+    for (let line = 0; line < LINE_COUNTS.length; line += 1) {
+      const { placed } = lineState(grid, line);
+      const needed = LINE_COUNTS[line] - placed;
+      if (needed < 0) return { type: 'over', line, placed };
+      const capacity = lineCapacity(grid, line);
+      if (needed > capacity) return { type: 'room', line, needed, capacity };
+    }
+
+    const tents = cells.map((_, index) => index).filter(index => grid[index] === '2');
+    const matched = matchTents(tents);
+    if (!matched.ok) {
+      const stuck = new Set([matched.tent]);
+      matched.seen.forEach(tree => stuck.add(matched.owner.get(tree)));
+      return { type: 'tents', tents: [...stuck], trees: [...matched.seen] };
+    }
+
+    const blockers = treeBlockers(grid);
+    if (blockers) return { type: 'trees', trees: blockers.trees, cells: blockers.cells };
+
+    return null;
+  };
+
+  // Changes are [cell, '2' for a tent or '3' for no tent].
+  const applyChanges = (grid, changes) => {
+    for (const [cell, state] of changes) {
+      if (state === '2') {
+        if (grid[cell] === '2') continue;
+        if (grid[cell] !== '0') return { ok: false, contradiction: { type: 'needs-tent', cell } };
+        placeTent(grid, cell);
+      } else {
+        if (grid[cell] === '2') return { ok: false, contradiction: { type: 'has-tent', cell } };
+        if (grid[cell] === '0') grid[cell] = '3';
+      }
+    }
+    return { ok: true };
+  };
+
+  // The changes a rule makes on a grid. The arguments are the ones in the step.
+  const ruleChanges = (grid, rule, args) => {
+    if (rule === 'f') {
+      const { placed, undecided } = lineState(grid, args[0]);
+      return placed === LINE_COUNTS[args[0]] ? undecided.map(cell => [cell, '3']) : [];
+    }
+
+    if (rule === 'e') {
+      const { placed, undecided } = lineState(grid, args[0]);
+      return undecided.length > 0 && LINE_COUNTS[args[0]] - placed === undecided.length
+        ? undecided.map(cell => [cell, '2'])
+        : [];
+    }
+
+    if (rule === 'o') return [[args[1], '2']];
+
+    if (rule === 'l') {
+      const line = args[0];
+      const { placed, undecided } = lineState(grid, line);
+      const needed = LINE_COUNTS[line] - placed;
+      if (needed <= 0 || undecided.length === 0) return [];
+
+      const runs = [];
+      let run = [];
+      lineCells[line].forEach(cell => {
+        if (grid[cell] === '0') {
+          run.push(cell);
+        } else if (run.length) {
+          runs.push(run);
+          run = [];
+        }
+      });
+      if (run.length) runs.push(run);
+
+      if (runs.reduce((sum, group) => sum + ((group.length + 1) >> 1), 0) !== needed) return [];
+
+      // A group with an odd length can only be filled by every other cell, starting with the first.
+      const changes = [];
+      runs.forEach(group => {
+        if (group.length % 2 === 1) group.forEach((cell, i) => changes.push([cell, i % 2 === 0 ? '2' : '3']));
+      });
+      return changes;
+    }
+
+    if (rule === 'd') return args.slice(1).map(cell => [cell, '3']);
+    if (rule === 'm') return args.map(cell => [cell, '3']);
+    return [];
+  };
+
+  // What a rule does, in words. `grid` is the grid before the rule is applied.
+  const describeRule = (grid, rule, args) => {
+    if (rule === 'f') {
+      const line = args[0];
+      return {
+        title: 'Line complete',
+        relevant: lineCells[line],
+        text: `${capitalize(lineName(line))} already has all of its ${tentCount(LINE_COUNTS[line])}, so none of its other open cells can have a tent.`
+      };
+    }
+
+    if (rule === 'e') {
+      const line = args[0];
+      const { placed } = lineState(grid, line);
+      const needed = LINE_COUNTS[line] - placed;
+      return {
+        title: 'Line is full',
+        relevant: lineCells[line],
+        text: `${capitalize(lineName(line))} still needs ${tentCount(needed)} and has exactly ${needed} open ${needed === 1 ? 'cell' : 'cells'} left, so ${needed === 1 ? 'it is a tent' : 'all of them are tents'}.`
+      };
+    }
+
+    if (rule === 'o') {
+      return {
+        title: 'Only possible tent',
+        relevant: [args[0], args[1]],
+        text: `The tree at ${cellName(args[0])} has only one open cell left next to it, ${cellName(args[1])}, so its tent has to go there.`
+      };
+    }
+
+    if (rule === 'l') {
+      const line = args[0];
+      const { placed } = lineState(grid, line);
+      return {
+        title: 'Only one arrangement fits',
+        relevant: lineCells[line],
+        text: `${capitalize(lineName(line))} still needs ${tentCount(LINE_COUNTS[line] - placed)}. Tents can't touch, so its groups of open cells only have room for exactly that many, `
+          + 'which means every group is filled as much as it can be: in a group with an odd number of cells the first, third, fifth, ... cells are tents and the cells between them are not.'
+      };
+    }
+
+    if (rule === 'd') {
+      const tree = args[0];
+      const options = adjacentCells[tree].filter(cell => grid[cell] === '0');
+      return {
+        title: 'Shared neighbors',
+        relevant: [tree, ...options],
+        text: `The tent of the tree at ${cellName(tree)} has to go in one of ${listCells(options)}. `
+          + `All of those touch ${listCells(args.slice(1))} (diagonals count), so ${args.length === 2 ? 'that cell' : 'those cells'} can't have a tent.`
+      };
+    }
+
+    if (rule === 'm') {
+      return {
+        title: 'Tent without a tree',
+        relevant: args,
+        text: `A tent in ${listCells(args)} would need a tree of its own, but every tree it could belong to is already needed by the tents placed so far. `
+          + `So ${args.length === 1 ? 'this cell' : 'these cells'} can't have a tent.`
+      };
+    }
+
+    return { title: rule, relevant: [], text: 'A further deduction is applied.' };
+  };
+
+  const describeContradiction = (found) => {
+    if (found.type === 'over') {
+      return {
+        cells: lineCells[found.line],
+        text: `Contradiction: ${lineName(found.line)} has ${tentCount(found.placed)}, but it should only have ${LINE_COUNTS[found.line]}.`
+      };
+    }
+    if (found.type === 'room') {
+      return {
+        cells: lineCells[found.line],
+        text: `Contradiction: ${lineName(found.line)} still needs ${tentCount(found.needed)}, but its open cells only have room for ${found.capacity}, because tents can't touch.`
+      };
+    }
+    if (found.type === 'tents') {
+      return {
+        cells: [...found.tents, ...found.trees],
+        text: `Contradiction: the highlighted ${found.tents.length} tents can only belong to the highlighted ${found.trees.length} ${found.trees.length === 1 ? 'tree' : 'trees'}, so one of them would be left without a tree.`
+      };
+    }
+    if (found.type === 'trees') {
+      return {
+        cells: [...found.trees, ...found.cells],
+        text: `Contradiction: the highlighted ${found.trees.length} trees can only get their tent from the highlighted ${found.cells.length} ${found.cells.length === 1 ? 'cell' : 'cells'}, so one of them would be left without a tent.`
+      };
+    }
+    if (found.type === 'needs-tent') {
+      return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be a tent, but it can't have one.` };
+    }
+    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be empty, but it already has a tent.` };
+  };
+
+  // ---- Input ------------------------------------------------------------------
+  let tool = 'tent';
+  const toolKeys = document.querySelectorAll('.key[data-tool]');
+  const setTool = (next) => {
+    tool = next;
+    toolKeys.forEach(key => {
+      const on = key.dataset.tool === next;
+      key.classList.toggle('active', on);
+      key.setAttribute('aria-pressed', String(on));
+    });
+  };
+  toolKeys.forEach(key => key.addEventListener('click', () => setTool(key.dataset.tool)));
+  setTool('tent');
+
+  const isSolved = () => {
+    const tents = cells.map((_, index) => index).filter(hasTent);
+    if (tents.length !== treeCells.length) return false;
+    if (LINE_COUNTS.some((count, line) => lineCells[line].filter(hasTent).length !== count)) return false;
+    if (tents.some(tent => neighborList[tent].some(hasTent))) return false;
+    return matchTents(tents).ok;
+  };
+
+  const submitCompletion = async () => {
+    if (completionSubmitted || !isSolved()) return;
+
+    const solution = cells.map((_, index) => (TREE[index] ? '1' : (hasTent(index) ? '2' : '0'))).join('');
+
+    try {
+      const response = await fetch("{{ url_for('tentsandtrees_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        showHintMenu('Puzzle completed!');
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
+
+  const refresh = () => {
+    updateConflicts();
+    updateCounts();
+    submitCompletion();
+  };
+
+  const applyTool = (index, which) => {
+    if (deepInDepthActive || TREE[index]) return;
+
+    const cell = cells[index];
+    clearHintHighlights();
+    const had = cell.classList.contains(which);
+    cell.classList.remove('tent', 'grass');
+    if (!had) cell.classList.add(which);
+    refresh();
+  };
+
+  cells.forEach((cell, index) => {
+    cell.addEventListener('click', () => applyTool(index, tool));
+    // Right click uses the other tool.
+    cell.addEventListener('contextmenu', (event) => {
+      event.preventDefault();
+      applyTool(index, tool === 'tent' ? 'grass' : 'tent');
+    });
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (deepInDepthActive) return;
+    if (event.key === 't' || event.key === 'T') setTool('tent');
+    else if (event.key === 'x' || event.key === 'X') setTool('grass');
+  });
+
+  updateCounts();
+
+  // ---- Hint UI ----------------------------------------------------------------
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const hintRuleExplain = document.getElementById('hint-rule-explain');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const numpad = document.querySelector('.numpad');
+      const gameLayout = document.querySelector('.game-layout');
+      const numpadRect = numpad.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${numpadRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${numpadRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${numpadRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${numpadRect.height}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  let deepRecords = [];
+  let lastHintPlaced = new Set();
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  const FRAME_CLASSES = ['tent', 'grass', 'f-new', 'f-pending', 'f-sim', 'f-assumed', 'hint-target'];
+
+  // Puts the board back the way it was before the in-depth view replaced it with the solver's state.
+  const closeInDepth = () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        if (TREE[index]) return;
+        cell.classList.remove(...FRAME_CLASSES);
+        if (deepBaselineBoard[index].tent) cell.classList.add('tent');
+        if (deepBaselineBoard[index].grass) cell.classList.add('grass');
+      });
+      deepBaselineBoard = null;
+      updateConflicts();
+    }
+
+    cells.forEach(cell => cell.classList.remove('hint-relevant', 'hint-contradiction'));
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
+  };
+
+  hintClose.addEventListener('click', () => {
+    closeInDepth();
+    clearHintHighlights();
+    hintMenu.hidden = true;
+  });
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    showHintMenu('Loading hint…');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('tentsandtrees_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      showHintMenu('Could not load a hint.');
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  // Every in-depth view is a "frame": a full solver grid, the cells that just changed (or are about to),
+  // and the cells the explanation talks about.
+  const diffCells = (previous, next) => {
+    const changed = [];
+    next.forEach((state, index) => { if (!TREE[index] && state !== previous[index]) changed.push(index); });
+    return changed;
+  };
+
+  const frameFromRecord = (record, viewIndex) => {
+    const marks = {};
+    record.changes.forEach(index => { marks[index] = viewIndex === 0 ? 'pending' : 'new'; });
+    return {
+      title: record.title,
+      label: viewIndex === 0 ? 'Before' : 'After',
+      explanation: record.explanation || '',
+      relevant: record.relevant || [],
+      contradiction: [],
+      state: viewIndex === 0 ? record.before : record.after,
+      marks
+    };
+  };
+
+  const renderFrame = (frame) => {
+    hintRuleTitle.textContent = frame.title;
+    hintRuleExplain.textContent = frame.explanation || '';
+
+    const relevant = new Set(frame.relevant || []);
+    const contradiction = new Set(frame.contradiction || []);
+
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('hint-relevant', relevant.has(index) && !contradiction.has(index));
+      cell.classList.toggle('hint-contradiction', contradiction.has(index));
+      if (TREE[index]) return;
+
+      cell.classList.remove(...FRAME_CLASSES, 'conflict', 'hint-wrong');
+      const state = frame.state[index];
+      if (state === '2') cell.classList.add('tent');
+      else if (state === '3') cell.classList.add('grass');
+
+      const mark = frame.marks && frame.marks[index];
+      if (mark === 'new') cell.classList.add('f-new');
+      else if (mark === 'pending') cell.classList.add('f-pending');
+
+      if (frame.assumed === index) cell.classList.add('f-assumed');
+      else if (frame.simBase && state !== frame.simBase[index]) cell.classList.add('f-sim');
+      if (frame.target === index) cell.classList.add('hint-target');
+    });
+  };
+
+  const showTimelineState = () => {
+    const frame = deepTimeline[deepTimelineIndex];
+    renderFrame(frame);
+    candidateStateLabel.textContent = deepTimeline.length > 2
+      ? `${frame.label} · ${deepTimelineIndex + 1}/${deepTimeline.length}`
+      : frame.label;
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+  };
+
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+    clearHintHighlights();
+
+    deepBaselineBoard = cells.map((cell, index) => ({
+      tent: !TREE[index] && cell.classList.contains('tent'),
+      grass: !TREE[index] && cell.classList.contains('grass')
+    }));
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      if (record.frames) {
+        record.frames.forEach(frame => deepTimeline.push(frame));
+      } else {
+        deepTimeline.push(frameFromRecord(record, 0));
+        deepTimeline.push(frameFromRecord(record, 1));
+      }
+    });
+
+    deepTimelineIndex = 0;
+    hintInDepth.hidden = false;
+    hintDeep.hidden = true;
+    showTimelineState();
+  };
+
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      showTimelineState();
+    }
+  });
+  candidateNext.addEventListener('click', () => {
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      showTimelineState();
+    }
+  });
+
+  // ---- Search rule: proof by contradiction -------------------------------------
+  // s(cell,state,rule,args,rule,args,...): assuming `cell` has a tent (state 2) or has none (state 0)
+  // and then applying the listed rules leads to a contradiction, so it has to be the other way around.
+  const parseSearchStep = (step) => {
+    const inner = /^s\((.*)\)$/.exec(step);
+    if (!inner) return null;
+
+    const tokens = inner[1].split(',');
+    const cell = Number(tokens[0]);
+    const assumed = tokens[1];
+    if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length || (assumed !== '2' && assumed !== '0')) return null;
+
+    const subSteps = [];
+    tokens.slice(2).forEach(token => {
+      if (/^[a-z]$/.test(token)) subSteps.push({ rule: token, args: [] });
+      else if (subSteps.length) subSteps[subSteps.length - 1].args.push(Number(token));
+    });
+    return { cell, assumed, subSteps };
+  };
+
+  // `grid` is the current grid. Returns null for a step that can't be read, { noop: true } when there
+  // is nothing to do, or { tent: cell } / { grass: cell } for what the contradiction proves.
+  const applySearchRule = (step, grid) => {
+    const parsed = parseSearchStep(step);
+    if (!parsed) return null;
+
+    const { cell, assumed, subSteps } = parsed;
+    const proves = assumed === '2' ? '3' : '2';
+    const name = cellName(cell);
+
+    if (grid[cell] !== '0') {
+      // Already decided: a tent that is already on the board means this placing step was skipped.
+      return { noop: true, skippedPlacement: proves === '2' && grid[cell] === '2' };
+    }
+
+    const title = `Contradiction search: can ${name} ${assumed === '2' ? 'have a tent' : 'be empty'}?`;
+    const base = [...grid];
+    const st = [...grid];
+    const frames = [];
+
+    const snapshot = (label, explanation, extra) => {
+      frames.push({
+        title,
+        label,
+        explanation,
+        relevant: [],
+        contradiction: [],
+        marks: {},
+        assumed: cell,
+        simBase: base,
+        state: [...st],
+        ...extra
+      });
+    };
+    const marksFor = (previous) => {
+      const marks = {};
+      diffCells(previous, st).forEach(index => { if (index !== cell) marks[index] = 'new'; });
+      return marks;
+    };
+
+    // 1. Assume it.
+    const beforeAssume = [...st];
+    if (assumed === '2') placeTent(st, cell);
+    else st[cell] = '3';
+    snapshot(
+      'Assume',
+      assumed === '2'
+        ? `Suppose ${name} has a tent. Then none of the cells touching it can have one (the red marks). Let's see what follows.`
+        : `Suppose ${name} has no tent. Let's see what follows.`,
+      { relevant: [cell], marks: marksFor(beforeAssume) }
+    );
+
+    // 2. Follow the deductions until something breaks.
+    let found = findContradiction(st);
+    for (let k = 0; !found && k < subSteps.length; k += 1) {
+      const { rule, args } = subSteps[k];
+      const description = describeRule(st, rule, args);
+      const before = [...st];
+      const result = applyChanges(st, ruleChanges(st, rule, args));
+
+      snapshot(
+        `Step ${k + 1}`,
+        `Step ${k + 1} (${description.title.toLowerCase()}): ${description.text}`,
+        { relevant: description.relevant, marks: marksFor(before) }
+      );
+      found = result.ok ? findContradiction(st) : result.contradiction;
+    }
+
+    // 3. Show the contradiction.
+    if (found) {
+      const info = describeContradiction(found);
+      snapshot(
+        'Contradiction',
+        `${info.text} So ${name} ${assumed === '2' ? "can't have a tent" : 'must have a tent'}.`,
+        { contradiction: info.cells }
+      );
+    }
+
+    // 4. Conclusion on the real board.
+    const conclusionState = [...grid];
+    if (proves === '3') conclusionState[cell] = '3';
+    frames.push({
+      title,
+      label: 'Conclusion',
+      explanation: proves === '3'
+        ? `Assuming ${name} has a tent leads to a contradiction, so ${name} can't have a tent.`
+        : `Assuming ${name} has no tent leads to a contradiction, so ${name} must have a tent.`,
+      relevant: [cell],
+      contradiction: [],
+      marks: proves === '3' ? { [cell]: 'new' } : {},
+      state: conclusionState,
+      target: proves === '2' ? cell : null
+    });
+
+    deepRecords.push({ title, explanation: '', relevant: [cell], frames, changes: [cell] });
+
+    if (proves === '3') {
+      grid[cell] = '3';
+      hintEliminations.add(cell);
+      return { grass: cell };
+    }
+    return { tent: cell };
+  };
+
+  // ---- Hint button ----------------------------------------------------------------
+  const placeHintTents = (placements, message, relevant) => {
+    placements.forEach(index => {
+      cells[index].classList.remove('grass');
+      cells[index].classList.add('tent');
+    });
+    lastHintPlaced = new Set(placements);
+
+    updateConflicts();
+    updateCounts();
+    (relevant || []).forEach(index => { if (!placements.includes(index)) cells[index].classList.add('hint-relevant'); });
+    placements.forEach(index => cells[index].classList.add('hint-target'));
+
+    deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+    deepRecords = [];
+    showHintMenu(message);
+    if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    submitCompletion();
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      clearHintHighlights();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      const incorrect = [];
+      cells.forEach((cell, index) => {
+        if (TREE[index]) return;
+        const row = Math.floor(index / COLS);
+        const col = index % COLS;
+        const shouldHaveTent = data.solution[row][col] === 2;
+        const wrongTent = cell.classList.contains('tent') && !shouldHaveTent;
+        const wrongMark = cell.classList.contains('grass') && shouldHaveTent;
+        if (wrongTent || wrongMark) {
+          cell.classList.add('hint-wrong');
+          incorrect.push(`row ${row + 1}, column ${col + 1}`);
+        }
+      });
+
+      if (incorrect.length) {
+        showHintMenu(`Incorrect marks: ${incorrect.join('; ')}.`);
+        return;
+      }
+
+      deepRecords = [];
+      lastHintPlaced = new Set();
+      const grid = buildGrid();
+
+      while (nextStepIndex < data.steps.length) {
+        const step = data.steps[nextStepIndex];
+        nextStepIndex += 1;
+
+        if (step[0] === 's') {
+          const result = applySearchRule(step, grid);
+          if (!result) continue;
+          if (result.skippedPlacement) deepRecords = [];
+          if (result.tent !== undefined) {
+            placeHintTents(
+              [result.tent],
+              `Assuming ${cellName(result.tent)} has no tent leads to a contradiction, so it must have a tent.`,
+              []
+            );
+            return;
+          }
+          continue;
+        }
+
+        const match = /^([a-z])\(([\d,]*)\)$/.exec(step);
+        if (!match) continue;
+        const rule = match[1];
+        const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+
+        const description = describeRule(grid, rule, args);
+        const before = [...grid];
+        const changes = ruleChanges(grid, rule, args);
+        const tentChanges = changes.filter(([cell, state]) => state === '2' && grid[cell] !== '2');
+
+        const applyEliminations = () => {
+          const ruledOut = [];
+          changes.forEach(([cell, state]) => {
+            if (state === '3' && grid[cell] === '0') {
+              grid[cell] = '3';
+              hintEliminations.add(cell);
+              ruledOut.push(cell);
+            }
+          });
+          return ruledOut;
+        };
+
+        if (tentChanges.length > 0) {
+          // This step places tents, so it is the hint.
+          applyEliminations();
+          const placements = tentChanges.map(([cell]) => cell);
+          placeHintTents(placements, description.text, description.relevant);
+          return;
+        }
+
+        const ruledOut = applyEliminations();
+
+        // o, e and l always place a tent. If there is nothing left to place, the player already put
+        // these tents on the board, so the steps before it no longer matter for the next hint.
+        if (rule === 'o' || rule === 'e' || rule === 'l' || changes.some(([, state]) => state === '2')) {
+          deepRecords = [];
+          continue;
+        }
+
+        if (ruledOut.length > 0) {
+          deepRecords.push({
+            title: description.title,
+            explanation: description.text,
+            relevant: description.relevant,
+            before,
+            after: [...grid],
+            changes: ruledOut
+          });
+        }
+      }
+
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+</script>
+{% endblock %}

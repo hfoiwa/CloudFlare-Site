@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Tents &amp; Trees{% endblock %}
+{% block content %}
+{# Minimal placeholder: copy the markup/classes from sudoku_menu.html to match the rest of the site. #}
+<section class="menu">
+  <h1>Tents &amp; Trees</h1>
+  <p>Give every tree its own tent next to it. Tents can't touch each other, not even diagonally, and the numbers show how many tents each row and column has.</p>
+  <div class="actions">
+    {% for mode in modes %}
+      <a class="btn btn-ghost" href="{{ url_for('tentsandtrees_randseed', mode=mode) }}">{{ mode | capitalize }}</a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

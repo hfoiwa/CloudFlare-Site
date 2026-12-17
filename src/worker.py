@@ -26,6 +26,9 @@ class GameType(Enum):
     SUGURU_EASY = 3
     SUGURU_MEDIUM = 4
     SUGURU_HARD = 5
+    TENTSANDTREES_EASY = 6
+    TENTSANDTREES_MEDIUM = 7
+    TENTSANDTREES_HARD = 8
 
 
 
@@ -34,7 +37,10 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.SUDOKU_HARD : 158,
                         GameType.SUGURU_EASY : 48,
                         GameType.SUGURU_MEDIUM : 34,
-                        GameType.SUGURU_HARD : 42}
+                        GameType.SUGURU_HARD : 42,
+                        GameType.TENTSANDTREES_EASY : 47,
+                        GameType.TENTSANDTREES_MEDIUM : 42,
+                        GameType.TENTSANDTREES_HARD : 50}
 
 
 def get_db():
@@ -535,6 +541,267 @@ def suguru_hint(mode="", seed=""):
     return {"success": True, "solution": board, "steps": puzzle["steps"]}
 
 
+# ---------------------------------------------------------------------------
+# Tents & Trees
+#
+# Puzzle files (assets/TENTSANDTREES_<MODE>.txt) hold one puzzle per line, space separated:
+#   rows cols <rows*cols board: 1 = tree, 0 = empty> <tent count of each row> <tent count of each column>
+#   <rows*cols solution: 0 = empty, 1 = tree, 2 = tent> <steps...>
+# Cells are stored row by row. The board and solution may also be written as longer strings of digits.
+# ---------------------------------------------------------------------------
+
+TENTSANDTREES_MODES = ("easy", "medium", "hard")
+
+
+def parse_tentsandtrees_line(line):
+    tokens = line.split()
+    if len(tokens) < 2 or not tokens[0].isdigit() or not tokens[1].isdigit():
+        return None
+
+    rows = int(tokens[0])
+    cols = int(tokens[1])
+    total = rows * cols
+    if rows <= 0 or cols <= 0:
+        return None
+
+    pos = 2
+
+    def take_cells(pos):
+        text = ""
+        while pos < len(tokens) and len(text) < total:
+            text += tokens[pos]
+            pos += 1
+        return text, pos
+
+    board, pos = take_cells(pos)
+    if len(board) != total or any(ch not in "01" for ch in board):
+        return None
+
+    counts = tokens[pos:pos + rows + cols]
+    pos += rows + cols
+    if len(counts) != rows + cols or not all(t.isdigit() for t in counts):
+        return None
+    counts = [int(t) for t in counts]
+
+    solution, pos = take_cells(pos)
+    if len(solution) != total or any(ch not in "012" for ch in solution):
+        return None
+
+    return {
+        "rows": rows,
+        "cols": cols,
+        "trees": [int(ch) for ch in board],
+        "row_counts": counts[:rows],
+        "col_counts": counts[rows:],
+        "solution": solution,
+        "steps": tokens[pos:],
+    }
+
+
+def verify_tentsandtrees_solution(puzzle, submitted):
+    """A submitted board is solved if it has the right tents, whichever way they were found."""
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+    trees = puzzle["trees"]
+
+    if submitted == puzzle["solution"]:
+        return True
+    if len(submitted) != rows * cols:
+        return False
+
+    tents = []
+    for i, ch in enumerate(submitted):
+        if ch not in "012":
+            return False
+        if (ch == "1") != (trees[i] == 1):
+            return False
+        if ch == "2":
+            tents.append(i)
+
+    if len(tents) != sum(trees):
+        return False
+
+    tent_set = set(tents)
+    for tent in tents:
+        r, c = divmod(tent, cols)
+        for rr in range(max(0, r - 1), min(rows, r + 2)):
+            for cc in range(max(0, c - 1), min(cols, c + 2)):
+                if (rr, cc) != (r, c) and rr * cols + cc in tent_set:
+                    return False
+
+    for r in range(rows):
+        if sum(1 for c in range(cols) if r * cols + c in tent_set) != puzzle["row_counts"][r]:
+            return False
+    for c in range(cols):
+        if sum(1 for r in range(rows) if r * cols + c in tent_set) != puzzle["col_counts"][c]:
+            return False
+
+    # Every tent needs its own tree next to it
+    def adjacent_trees(tent):
+        r, c = divmod(tent, cols)
+        result = []
+        for rr, cc in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)):
+            if 0 <= rr < rows and 0 <= cc < cols and trees[rr * cols + cc] == 1:
+                result.append(rr * cols + cc)
+        return result
+
+    owner = {}
+
+    def assign(tent, seen):
+        for tree in adjacent_trees(tent):
+            if tree not in seen:
+                seen.add(tree)
+                if tree not in owner or assign(owner[tree], seen):
+                    owner[tree] = tent
+                    return True
+        return False
+
+    return all(assign(tent, set()) for tent in tents)
+
+
+def load_tentsandtrees_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in TENTSANDTREES_MODES or not seed.isdigit():
+        return None
+
+    game_type = f"TENTSANDTREES_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+
+    puzzle = parse_tentsandtrees_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+
+
+@app.get("/game/tentsandtrees")
+def tentsandtrees_menu():
+    return render_template("tentsandtrees_menu.html", modes=TENTSANDTREES_MODES)
+
+
+@app.get("/game/tentsandtrees/<mode>")
+def tentsandtrees_randseed(mode=""):
+    if mode not in TENTSANDTREES_MODES:
+        return redirect("/game/tentsandtrees")
+
+    lines = fetch_asset_lines(f"TENTSANDTREES_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_tentsandtrees_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/tentsandtrees")
+
+    return redirect(f"/game/tentsandtrees/{mode}/{random.choice(valid_seeds)}")
+
+
+@app.route("/game/tentsandtrees/<mode>/<seed>", methods=["GET", "POST"])
+def tentsandtrees_ingame(mode="", seed=""):
+    loaded = load_tentsandtrees_puzzle(mode, seed)
+
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/tentsandtrees")
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != rows * cols:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if not verify_tentsandtrees_solution(puzzle, submitted_solution):
+            return {"success": False, "reason": "incorrect_solution"}
+
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+
+        return {"success": True}
+
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "label": mode.capitalize(),
+        "rows": rows,
+        "cols": cols,
+        "trees": puzzle["trees"],
+        "row_counts": puzzle["row_counts"],
+        "col_counts": puzzle["col_counts"],
+        "puzzle_id": intseed,
+    }
+
+    return render_template("tentsandtrees_ingame.html", **page_data)
+
+
+@app.get("/game/tentsandtrees/<mode>/<seed>/hint")
+def tentsandtrees_hint(mode="", seed=""):
+    loaded = load_tentsandtrees_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+
+    solution = puzzle["solution"]
+    board = [[int(solution[r * cols + c]) for c in range(cols)] for r in range(rows)]
+
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
 def format_completion_time(seconds):
     seconds = max(0, int(seconds))
     minutes, remaining = divmod(seconds, 60)
@@ -563,6 +830,9 @@ def profile():
         if game_type.startswith("SUGURU_"):
             game_name = "Suguru"
             difficulty = game_type.removeprefix("SUGURU_").title()
+        elif game_type.startswith("TENTSANDTREES_"):
+            game_name = "Tents & Trees"
+            difficulty = game_type.removeprefix("TENTSANDTREES_").title()
         else:
             game_name = "Sudoku"
             difficulty = game_type.removeprefix("SUDOKU_").title()

@@ -16,24 +16,24 @@
       {% endfor %}
     </div>
   </section>
- 
+
   <aside class="side">
     <div class="status">
       <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
     </div>
- 
+
     <div class="numpad" role="group" aria-label="Number pad">
       {% for n in range(1, 10) %}<button type="button" class="key" data-num="{{ n }}">{{ n }}</button>{% endfor %}
     </div>
- 
+
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="erase">Erase</button>
       <button type="button" class="btn btn-ghost" id="notes" aria-pressed="false">Notes</button>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <a class="btn btn-ghost" href="{{ url_for('sudoku_menu') }}">Leave game</a>
     </div>
- 
+
     <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
       <p class="hint-menu-text" id="hint-menu-text"></p>
       <div class="hint-in-depth" id="hint-in-depth" hidden>
@@ -50,7 +50,7 @@
     </div>
   </aside>
 </div>
- 
+
 <style>
   .hint-menu { overflow-y: auto; }
   .hint-rule-explain {
@@ -74,7 +74,7 @@
     text-decoration: line-through;
   }
 </style>
- 
+
 <script>
   // Minimal input handling so the layout is usable. Replace with real game logic.
   const cells = Array.from(document.querySelectorAll('.cell'));
@@ -84,16 +84,16 @@
   let deepInDepthActive = false;
   let notesEnabled = false;
   const noteSets = new Map(cells.map(cell => [cell, new Set()]));
- 
+
   let candidates = Array.from({ length: 81 }, () => new Set('123456789'));
- 
+
   // Eliminations found by advanced hint rules ("index:digit"). They are kept so that
   // rebuilding the candidates after a placement does not throw them away.
   const hintEliminations = new Set();
- 
+
   // A cell showing notes has digit text inside it, so textContent is NOT a placed value there.
   const cellValue = (cell) => (cell.classList.contains('has-notes') ? '' : cell.textContent.trim());
- 
+
   const rowCells = (index) => {
     const row = Math.floor(index / 9);
     return Array.from({ length: 9 }, (_, col) => row * 9 + col);
@@ -111,16 +111,16 @@
     }
     return result;
   };
- 
+
   const rebuildCandidates = () => {
     candidates = Array.from({ length: 81 }, () => new Set('123456789'));
- 
+
     cells.forEach((cell, index) => {
       const value = cellValue(cell);
       if (!value) return;
       candidates[index] = new Set([value]);
     });
- 
+
     cells.forEach((cell, index) => {
       const value = cellValue(cell);
       if (!value) return;
@@ -128,15 +128,15 @@
       peers.delete(index);
       peers.forEach(peer => candidates[peer].delete(value));
     });
- 
+
     hintEliminations.forEach(key => {
       const [index, digit] = key.split(':');
       if (!cellValue(cells[Number(index)])) candidates[Number(index)].delete(digit);
     });
   };
- 
+
   rebuildCandidates();
- 
+
   const renderNotes = (cell) => {
     const notes = noteSets.get(cell);
     if (!notes || notes.size === 0) {
@@ -144,7 +144,7 @@
       cell.innerHTML = '';
       return;
     }
- 
+
     cell.classList.add('has-notes');
     cell.innerHTML = '<div class="cell-notes"></div>';
     const grid = cell.querySelector('.cell-notes');
@@ -154,17 +154,17 @@
       grid.appendChild(note);
     }
   };
- 
+
   const updateConflicts = () => {
     cells.forEach(cell => cell.classList.remove('conflict'));
- 
+
     cells.forEach((cell, index) => {
       if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
- 
+
       const row = Number(cell.dataset.row);
       const col = Number(cell.dataset.col);
       const value = cell.textContent.trim();
- 
+
       const contradicts = cells.some((other, otherIndex) => {
         if (otherIndex === index || cellValue(other) !== value) return false;
         const otherRow = Number(other.dataset.row);
@@ -175,14 +175,14 @@
           && Math.floor(col / 3) === Math.floor(otherCol / 3);
         return sameRow || sameCol || sameBox;
       });
- 
+
       if (contradicts) cell.classList.add('conflict');
     });
   };
- 
+
   const select = (el) => {
     if (deepInDepthActive) return;
- 
+
     active = el;
     cells.forEach(c => c.classList.remove('selected', 'peer'));
     if (!el) return;
@@ -194,10 +194,10 @@
   };
   const put = (v) => {
     if (deepInDepthActive) return;
- 
+
     if (active && !active.disabled) {
       active.classList.remove('hint-wrong', 'hint-target');
- 
+
       if (v === '') {
         noteSets.get(active).clear();
         active.classList.remove('has-notes');
@@ -207,11 +207,11 @@
         select(active);
         return;
       }
- 
+
       if (notesEnabled) {
         if (active.classList.contains('given')
           || (!active.classList.contains('has-notes') && active.textContent.trim())) return;
- 
+
         const digit = Number(v);
         const notes = noteSets.get(active);
         if (digit >= 1 && digit <= 9) {
@@ -229,20 +229,20 @@
         updateConflicts();
         submitCompletion();
       }
- 
+
       select(active);
     }
   };
   cells.forEach(c => c.addEventListener('click', () => select(c)));
   document.querySelectorAll('.key').forEach(k => k.addEventListener('click', () => put(k.dataset.num)));
- 
+
   const notesButton = document.getElementById('notes');
   notesButton.addEventListener('click', () => {
     notesEnabled = !notesEnabled;
     notesButton.setAttribute('aria-pressed', String(notesEnabled));
     notesButton.classList.toggle('active', notesEnabled);
   });
- 
+
   document.getElementById('erase').addEventListener('click', () => {
     if (active && !active.disabled) {
       active.classList.remove('hint-wrong', 'hint-target');
@@ -255,7 +255,7 @@
       select(active);
     }
   });
- 
+
   let hintData = null;
   let nextStepIndex = 0;
   const hintButton = document.getElementById('hint');
@@ -269,13 +269,13 @@
   const candidateNext = document.getElementById('candidate-next');
   const candidateStateLabel = document.getElementById('candidate-state-label');
   const hintDeep = document.getElementById('hint-deep');
- 
+
   const showHintMenu = (message) => {
     hintMenuText.textContent = message;
     hintMenu.hidden = false;
     hintInDepth.hidden = true;
     hintDeep.hidden = true;
- 
+
     if (window.matchMedia('(max-width: 54rem)').matches) {
       const numpad = document.querySelector('.numpad');
       const gameLayout = document.querySelector('.game-layout');
@@ -292,16 +292,16 @@
       hintMenu.style.removeProperty('--hint-height');
     }
   };
- 
+
   hintClose.addEventListener('click', () => {
     if (deepBaselineBoard) {
       cells.forEach((cell, index) => {
         const baseline = deepBaselineBoard[index];
- 
+
         if (baseline.given) return;
- 
+
         noteSets.get(cell).clear();
- 
+
         if (baseline.hasNotes) {
           baseline.notes.forEach(digit => noteSets.get(cell).add(digit));
           if (baseline.notes.size > 0) {
@@ -313,35 +313,35 @@
           }
           return;
         }
- 
+
         if (baseline.text) {
           cell.classList.remove('has-notes');
           cell.innerHTML = '';
           cell.textContent = baseline.text;
           return;
         }
- 
+
         cell.classList.remove('has-notes');
         cell.innerHTML = '';
         cell.textContent = '';
       });
- 
+
       rebuildCandidates();
       deepBaselineBoard = null;
     }
- 
+
     cells.forEach(cell => cell.classList.remove('hint-relevant'));
     deepInDepthActive = false;
     hintInDepth.hidden = true;
     hintMenu.hidden = true;
   });
- 
+
   const loadHint = async () => {
     if (hintData) return hintData;
- 
+
     hintButton.disabled = true;
     showHintMenu('Loading hint…');
- 
+
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 10000);
@@ -362,42 +362,46 @@
     } finally {
       hintButton.disabled = false;
     }
- 
+
     return hintData;
   };
- 
+
   let deepRecords = [];
+  let lastHintPlacedIndex = -1;
   let deepDisplayRecords = [];
   let deepTimeline = [];
   let deepTimelineIndex = 0;
   let deepBaselineBoard = null;
- 
+
   const renderMainBoardCandidates = (record, viewIndex) => {
     hintRuleTitle.textContent = record.title;
     hintRuleExplain.textContent = record.explanation || '';
     const relevant = new Set(record.relevant || []);
     cells.forEach((cell, index) => cell.classList.toggle('hint-relevant', relevant.has(index)));
     const state = viewIndex === 0 ? record.before : record.after;
- 
+
     cells.forEach((cell, index) => {
       const placedValue = cell.textContent.trim();
       const baselineCell = deepBaselineBoard ? deepBaselineBoard[index] : null;
+      // The digit placed by this hint is not shown here: the cell shows its valid digits instead
+      // (closing the in-depth view puts the digit back).
+      const isHintCell = index === lastHintPlacedIndex;
       if (cell.classList.contains('given')
-        || (placedValue && !(baselineCell?.hasNotes) && !cell.classList.contains('has-notes'))) {
+        || (!isHintCell && placedValue && !(baselineCell?.hasNotes) && !cell.classList.contains('has-notes'))) {
         return;
       }
- 
+
       const visibleDigits = new Set(state[index]);
       const removedDigits = new Set(
         (record.removed || []).filter(item => item.index === index).map(item => String(item.digit))
       );
- 
+
       noteSets.get(cell).clear();
       visibleDigits.forEach(digit => noteSets.get(cell).add(Number(digit)));
       cell.classList.add('has-notes');
       cell.innerHTML = '';
       cell.textContent = '';
- 
+
       const grid = document.createElement('div');
       grid.className = 'cell-notes';
       for (let digit = 1; digit <= 9; digit += 1) {
@@ -413,15 +417,15 @@
       }
       cell.appendChild(grid);
     });
- 
+
     const label = viewIndex === 0 ? 'Before' : 'After';
     candidateStateLabel.textContent = `${label}${deepDisplayRecords.length > 1 ? ` · ${deepTimelineIndex + 1}/${deepTimeline.length}` : ''}`;
   };
- 
+
   const showInDepthHint = () => {
     if (deepDisplayRecords.length === 0) return;
     deepInDepthActive = true;
- 
+
     deepBaselineBoard = cells.map((cell, index) => {
       const hasNotes = cell.classList.contains('has-notes');
       return {
@@ -431,24 +435,24 @@
         notes: new Set(noteSets.get(cell))
       };
     });
- 
+
     deepTimeline = [];
     deepDisplayRecords.forEach(record => {
       deepTimeline.push({ record, viewIndex: 0 });
       deepTimeline.push({ record, viewIndex: 1 });
     });
- 
+
     deepTimelineIndex = 0;
     const first = deepTimeline[0];
     hintRuleTitle.textContent = first.record.title;
     hintInDepth.hidden = false;
     hintDeep.hidden = true;
     renderMainBoardCandidates(first.record, first.viewIndex);
- 
+
     candidatePrev.disabled = deepTimelineIndex === 0;
     candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
   };
- 
+
   hintDeep.addEventListener('click', showInDepthHint);
   candidatePrev.addEventListener('click', () => {
     if (deepTimelineIndex > 0) {
@@ -470,9 +474,9 @@
       candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
     }
   });
- 
+
   const cloneCandidateState = (state) => state.map(set => new Set(set));
- 
+
   const cellName = (index) => `R${Math.floor(index / 9) + 1}C${(index % 9) + 1}`;
   const cellList = (indexes) => indexes.map(cellName).join(', ');
   const sortedNums = (values) => [...new Set(values)].sort((a, b) => a - b);
@@ -483,7 +487,7 @@
     return 'box';
   };
   const subsetNames = { 2: 'pair', 3: 'triple', 4: 'quad' };
- 
+
   const applyAdvancedRule = (step) => {
     const before = cloneCandidateState(candidates);
     const changed = new Set();
@@ -491,7 +495,7 @@
     let title = step;
     let explanation = '';
     let relevant = [];
- 
+
     const removeDigit = (index, digit) => {
       if (candidates[index].has(digit)) {
         candidates[index].delete(digit);
@@ -500,7 +504,7 @@
         removed.push({ index, digit });
       }
     };
- 
+
     const nMatch = /^n\(([rcu]),([\d,]+)\)$/.exec(step);
     if (nMatch) {
       const type = nMatch[1];
@@ -537,7 +541,7 @@
           + `so no other cell in the ${unitName} can contain them.`;
       }
     }
- 
+
     const pMatch = /^p\(([^)]*)\)$/.exec(step);
     if (pMatch) {
       // Hidden subset: N cells in a shared unit hold N digits that appear nowhere else
@@ -555,7 +559,7 @@
         if (indexes.every(index => boxCells.includes(index))) {
           sharedUnits.push(['u', boxCells]);
         }
- 
+
         for (const [type, unit] of sharedUnits) {
           const hidden = new Set();
           for (let n = 1; n <= 9; n += 1) {
@@ -564,13 +568,13 @@
             if (holders.length > 0 && holders.every(index => indexes.includes(index))) hidden.add(digit);
           }
           if (hidden.size !== indexes.length) continue;
- 
+
           indexes.forEach(index => {
             [...candidates[index]].forEach(digit => {
               if (!hidden.has(digit)) removeDigit(index, digit);
             });
           });
- 
+
           const digitText = sortedDigits(hidden);
           const unitName = unitLabel(type, indexes[0]);
           relevant = [...indexes];
@@ -581,7 +585,7 @@
         }
       }
     }
- 
+
     const lMatch = /^l\((\d+),(\d+),(\d+)\)$/.exec(step);
     if (lMatch) {
       const digit = lMatch[1];
@@ -600,7 +604,7 @@
       explanation = `In this 3×3 box, the digit ${digit} can only go in ${cellName(first)} or ${cellName(second)}, which are both in ${lineName}. `
         + `So the ${digit} of this box must be in ${lineName}, and every cell of ${lineName} outside the box cannot be ${digit}.`;
     }
- 
+
     const xMatch = /^x\((\d+),([rc]),([\d,]+)\)$/.exec(step);
     if (xMatch) {
       const digit = xMatch[1];
@@ -633,7 +637,7 @@
         + `Each of those ${xBase} must put its ${digit} in one of the two ${xCover}, and they can't share, so together they use up the ${digit} of both ${xCover}. `
         + `Every other cell in ${xCover} ${xCoverNums.join(' and ')} cannot be ${digit}.`;
     }
- 
+
     const yMatch = /^y\((\d+),(\d+),(\d+),(\d+)\)$/.exec(step);
     if (yMatch) {
       const digit = yMatch[1];
@@ -652,7 +656,7 @@
         + `Whichever value the pivot takes, one of the two wings is forced to be ${digit}. `
         + `So any cell that sees both wings cannot be ${digit}.`;
     }
- 
+
     const zMatch = /^z\((\d+),([rc]),([\d,]+)\)$/.exec(step);
     if (zMatch) {
       const digit = zMatch[1];
@@ -690,12 +694,12 @@
         + `Each of the three ${zBase} needs one ${digit}, and each must use a different one of those ${zCover}, so the three ${zCover} get their ${digit} from these cells. `
         + `Every other cell in ${zCover} ${zCoverNums.join(', ')} cannot be ${digit}.`;
     }
- 
+
     const after = cloneCandidateState(candidates);
- 
+
     const newSingletons = [...changed].filter(index => after[index].size === 1 && !cellValue(cells[index]));
     deepRecords.push({ title, explanation, relevant, before, after, removed });
- 
+
     return { changed, newSingletons, title };
   };
   const t0 = Date.now(), timer = document.getElementById('timer');
@@ -703,13 +707,13 @@
     elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
     timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
   }, 1000);
- 
+
   const submitCompletion = async () => {
     if (completionSubmitted) return;
     if (cells.some(cell => cell.classList.contains('has-notes') || !cell.textContent.trim())) return;
- 
+
     const solution = cells.map(cell => cell.textContent.trim()).join('');
- 
+
     try {
       const response = await fetch("{{ url_for('sudoku_ingame', mode=mode, seed=seed) }}", {
         method: 'POST',
@@ -717,7 +721,7 @@
         body: JSON.stringify({ solution, completion_time: elapsedSeconds })
       });
       const result = await response.json();
- 
+
       if (result.success) {
         completionSubmitted = true;
         showHintMenu('Puzzle completed!');
@@ -726,14 +730,14 @@
       // The board remains editable if the completion request fails.
     }
   };
- 
+
   hintButton.addEventListener('click', async () => {
     try {
       const data = await loadHint();
       if (!data) return;
- 
+
       cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant'));
- 
+
       const incorrectCells = [];
       cells.forEach((cell, index) => {
         if (cell.classList.contains('given') || cell.classList.contains('has-notes') || !cell.textContent.trim()) return;
@@ -744,15 +748,17 @@
           incorrectCells.push(`row ${row + 1}, column ${col + 1}`);
         }
       });
- 
+
       if (incorrectCells.length) {
         showHintMenu(`Incorrect digits: ${incorrectCells.join('; ')}.`);
         return;
       }
- 
+
       deepRecords = [];
- 
+      lastHintPlacedIndex = -1;
+
       const placeHintDigit = (targetIndex, digit, message) => {
+        lastHintPlacedIndex = targetIndex;
         const target = cells[targetIndex];
         target.classList.remove('hint-wrong', 'hint-target', 'has-notes');
         noteSets.get(target).clear();
@@ -761,42 +767,47 @@
         rebuildCandidates();
         updateConflicts();
         select(target);
- 
+
         deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
         deepRecords = [];
         showHintMenu(message);
         if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
         submitCompletion();
       };
- 
+
       while (nextStepIndex < data.steps.length) {
         const step = data.steps[nextStepIndex];
         nextStepIndex += 1;
- 
+
         const basicMatch = /^([ourc])\((\d+),(\d+)\)$/.exec(step);
         if (basicMatch) {
           const rule = basicMatch[1];
           const targetIndex = Number(basicMatch[2]);
           const digit = Number(basicMatch[3]);
           if (!['o', 'u', 'r', 'c'].includes(rule) || targetIndex < 0 || targetIndex >= 81) continue;
- 
+
           const target = cells[targetIndex];
-          if (cellValue(target)) continue;
- 
+          if (cellValue(target)) {
+            // This rule placed a digit that is already on the board: anything before it is no longer
+            // part of the explanation for the next hint.
+            deepRecords = [];
+            continue;
+          }
+
           let message = '';
           if (rule === 'o') message = `The only possible digit in this cell is ${digit}.`;
           if (rule === 'u') message = `This is the only possible place for a ${digit} in this 3×3 box.`;
           if (rule === 'r') message = `This is the only possible place for a ${digit} in this row.`;
           if (rule === 'c') message = `This is the only possible place for a ${digit} in this column.`;
- 
+
           placeHintDigit(targetIndex, digit, message);
           return;
         }
- 
+
         if (/^[nplxyz]\(/.test(step)) {
           const result = applyAdvancedRule(step);
           if (!result) continue;
- 
+
           if (result.newSingletons.length > 0) {
             const targetIndex = result.newSingletons[0];
             const digit = [...candidates[targetIndex]][0];
@@ -805,7 +816,7 @@
           }
         }
       }
- 
+
       deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
       deepRecords = [];
       showHintMenu('No more available hints.');
@@ -814,10 +825,10 @@
       showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
     }
   });
- 
+
   document.addEventListener('keydown', (event) => {
     if (deepInDepthActive) return;
- 
+
     if (/^[1-9]$/.test(event.key)) {
       put(event.key);
     } else if (event.key === 'Backspace' || event.key === 'Delete') {

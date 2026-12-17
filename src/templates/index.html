@@ -14,12 +14,33 @@
   }
   .preview-suguru span.reg-r { border-right: 3px solid currentColor; }
   .preview-suguru span.reg-b { border-bottom: 3px solid currentColor; }
+
+  /* Tents & Trees card preview: a 3x3 snippet with trees and tents */
+  .preview-tentsandtrees {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .preview-tentsandtrees span {
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 65%;
+  }
+  .preview-tentsandtrees span.pv-tree {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='12,1.5 6.5,9 9,9 4.5,16 19.5,16 15,9 17.5,9' fill='%232e8b57'/%3E%3Crect x='10.5' y='16' width='3' height='6' fill='%238b5a2b'/%3E%3C/svg%3E");
+  }
+  .preview-tentsandtrees span.pv-tent {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpolygon points='12,3 2,20 22,20' fill='%23e67e22'/%3E%3Cpolygon points='12,10 8,20 16,20' fill='%239c4a0a'/%3E%3C/svg%3E");
+  }
 </style>
 
 {% set games = [
   {'name': 'Sudoku', 'description': 'Fill every row, column and box with 1 to 9.', 'endpoint': 'sudoku_menu', 'preview': 'sudoku'},
-  {'name': 'Suguru', 'description': "Fill each region of size N with 1 to N. Touching cells can't match.", 'endpoint': 'suguru_menu', 'preview': 'suguru'}
+  {'name': 'Suguru', 'description': "Fill each region of size N with 1 to N. Touching cells can't match.", 'endpoint': 'suguru_menu', 'preview': 'suguru'},
+  {'name': 'Tents & Trees', 'description': "Give every tree its own tent. Tents can't touch, and the numbers count each row and column.", 'endpoint': 'tentsandtrees_menu', 'preview': 'tentsandtrees'}
 ] %}
+
+{# 't' = tree, 'x' = tent, '' = empty #}
+{% set tents_preview = ['t', 'x', '', '', '', 't', 'x', '', ''] %}
 
 {# digit, thick right border, thick bottom border #}
 {% set suguru_preview = [
@@ -36,6 +57,8 @@
         {% for n in [5,3,'',7,'','',1,'',9] %}<span>{{ n }}</span>{% endfor %}
       {% elif game.preview == 'suguru' %}
         {% for n, right, bottom in suguru_preview %}<span{% if right or bottom %} class="{% if right %}reg-r{% endif %}{% if right and bottom %} {% endif %}{% if bottom %}reg-b{% endif %}"{% endif %}>{{ n }}</span>{% endfor %}
+      {% elif game.preview == 'tentsandtrees' %}
+        {% for cell in tents_preview %}<span{% if cell == 't' %} class="pv-tree"{% elif cell == 'x' %} class="pv-tent"{% endif %}></span>{% endfor %}
       {% endif %}
     </div>
     <h2>{{ game.name }}</h2>
