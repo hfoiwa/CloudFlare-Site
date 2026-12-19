@@ -15,6 +15,16 @@
         {% endfor %}
       {% endfor %}
     </div>
+
+    <div class="board-confirm" id="clear-confirm" hidden>
+      <div class="board-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="board-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <aside class="side">
@@ -31,6 +41,7 @@
       <button type="button" class="btn btn-ghost" id="erase">Erase</button>
       <button type="button" class="btn btn-ghost" id="notes" aria-pressed="false">Notes</button>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
       <a class="btn btn-ghost" href="{{ url_for('sudoku_menu') }}">Leave game</a>
     </div>
 
@@ -52,6 +63,41 @@
 </div>
 
 <style>
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .board-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .board-confirm[hidden] { display: none; }
+  .board-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .board-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .board-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+  /* Mobile: Notes and Hint on the first row, Erase and Clear below, Leave game last. */
+  @media (max-width: 54rem) {
+    .side .actions { display: grid; grid-template-columns: 1fr 1fr; }
+    .side .actions > button { grid-column: auto; }
+    .side .actions #notes { order: 1; }
+    .side .actions #hint { order: 2; }
+    .side .actions #erase { order: 3; }
+    .side .actions #clear { order: 4; }
+    .side .actions > a { order: 5; grid-column: 1 / -1; }
+  }
+
   .hint-menu { overflow-y: auto; }
   .hint-rule-explain {
     margin: 0.4rem 0;
@@ -826,8 +872,70 @@
     }
   });
 
+  // ---- Clear --------------------------------------------------------------------------
+  // Wipes every digit and note (after asking) and starts the hints over, since they build on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => !cell.classList.contains('given')
+    && (cell.classList.contains('has-notes') || cell.textContent.trim()));
+
+  const resetBoard = () => {
+    hintClose.click();   // closes an open in-depth view (restoring the board) and the hint menu
+    cells.forEach(cell => {
+      cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'conflict');
+      if (cell.classList.contains('given')) return;
+      noteSets.get(cell).clear();
+      cell.classList.remove('has-notes');
+      cell.innerHTML = '';
+      cell.textContent = '';
+    });
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlacedIndex = -1;
+    rebuildCandidates();
+    updateConflicts();
+    select(null);
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    // While an in-depth view is open the board shows hint candidates, so ask in that case too.
+    if (!deepInDepthActive && boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+  // Using any other control in the side panel dismisses the popup first.
+  document.querySelector('.side').addEventListener('click', (event) => {
+    if (!event.target.closest('#clear')) closeClearConfirm();
+  }, true);
+
   document.addEventListener('keydown', (event) => {
-    if (deepInDepthActive) return;
+    if (deepInDepthActive || !clearConfirm.hidden) return;
 
     if (/^[1-9]$/.test(event.key)) {
       put(event.key);

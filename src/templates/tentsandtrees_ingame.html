@@ -92,6 +92,38 @@
     outline-offset: -2px;
   }
 
+  /* Hint, Clear and Leave game each take the full width, on desktop and on mobile. */
+  .side .actions > * {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .tt-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .tt-confirm[hidden] { display: none; }
+  .tt-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .tt-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .tt-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
   .hint-menu { overflow-y: auto; }
   .hint-rule-explain {
     margin: 0.4rem 0;
@@ -114,6 +146,16 @@
         {% endfor %}
       {% endfor %}
     </div>
+
+    <div class="tt-confirm" id="clear-confirm" hidden>
+      <div class="tt-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="tt-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
   </section>
 
   <aside class="side">
@@ -122,13 +164,9 @@
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
     </div>
 
-    <div class="numpad" role="group" aria-label="Tools">
-      <button type="button" class="key" data-tool="tent" aria-pressed="true">Tent</button>
-      <button type="button" class="key" data-tool="grass" aria-pressed="false">No tent</button>
-    </div>
-
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
       <a class="btn btn-ghost" href="{{ url_for('tentsandtrees_menu') }}">Leave game</a>
     </div>
 
@@ -426,9 +464,9 @@
     if (rule === 'f') {
       const line = args[0];
       return {
-        title: 'Line complete',
+        title: `${capitalize(lineName(line))} is complete`,
         relevant: lineCells[line],
-        text: `${capitalize(lineName(line))} already has all of its ${tentCount(LINE_COUNTS[line])}, so none of its other open cells can have a tent.`
+        text: `${capitalize(lineName(line))} already has all of its ${tentCount(LINE_COUNTS[line])}, so none of the other squares in it can have a tent.`
       };
     }
 
@@ -437,9 +475,10 @@
       const { placed } = lineState(grid, line);
       const needed = LINE_COUNTS[line] - placed;
       return {
-        title: 'Line is full',
+        title: 'Only places left',
         relevant: lineCells[line],
-        text: `${capitalize(lineName(line))} still needs ${tentCount(needed)} and has exactly ${needed} open ${needed === 1 ? 'cell' : 'cells'} left, so ${needed === 1 ? 'it is a tent' : 'all of them are tents'}.`
+        text: `${capitalize(lineName(line))} needs ${needed === 1 ? '1 more tent' : `${needed} more tents`}, and only ${needed} ${needed === 1 ? 'square' : 'squares'} in it can still hold a tent, `
+          + `so ${needed === 1 ? 'that square has to be a tent' : 'all of them have to be tents'}.`
       };
     }
 
@@ -447,29 +486,37 @@
       return {
         title: 'Only possible tent',
         relevant: [args[0], args[1]],
-        text: `The tree at ${cellName(args[0])} has only one open cell left next to it, ${cellName(args[1])}, so its tent has to go there.`
+        text: `The tree at ${cellName(args[0])} has only one square left next to it where a tent can go: ${cellName(args[1])}. So its tent has to be there.`
       };
     }
 
     if (rule === 'l') {
       const line = args[0];
       const { placed } = lineState(grid, line);
+      const needed = LINE_COUNTS[line] - placed;
+      // Only some of the tents may be decided: where a group of squares has several ways to hold its tents,
+      // the rule can't tell which squares they are.
+      const decided = ruleChanges(grid, 'l', args).filter(([, state]) => state === '2').length;
+      const intro = `${capitalize(lineName(line))} needs ${needed === 1 ? '1 more tent' : `${needed} more tents`}. Tents can't touch, and `;
       return {
-        title: 'Only one arrangement fits',
+        title: 'Only one way to fit the tents',
         relevant: lineCells[line],
-        text: `${capitalize(lineName(line))} still needs ${tentCount(LINE_COUNTS[line] - placed)}. Tents can't touch, so its groups of open cells only have room for exactly that many, `
-          + 'which means every group is filled as much as it can be: in a group with an odd number of cells the first, third, fifth, ... cells are tents and the cells between them are not.'
+        text: decided >= needed
+          ? `${intro}there is only one way for ${needed === 1 ? 'that tent' : `those ${needed} tents`} to fit in the squares that are left, so ${needed === 1 ? 'it goes' : 'they go'} there.`
+          : `${intro}in every way ${needed === 1 ? 'that tent' : `those ${needed} tents`} can fit in the squares that are left, ${decided === 1 ? 'the same square has a tent' : `the same ${decided} squares have tents`}. `
+            + `So ${decided === 1 ? 'that square is a tent' : 'those squares are tents'}.`
       };
     }
 
     if (rule === 'd') {
       const tree = args[0];
+      const targets = args.slice(1);
       const options = adjacentCells[tree].filter(cell => grid[cell] === '0');
       return {
-        title: 'Shared neighbors',
+        title: 'Touched by every option',
         relevant: [tree, ...options],
-        text: `The tent of the tree at ${cellName(tree)} has to go in one of ${listCells(options)}. `
-          + `All of those touch ${listCells(args.slice(1))} (diagonals count), so ${args.length === 2 ? 'that cell' : 'those cells'} can't have a tent.`
+        text: `The tent of the tree at ${cellName(tree)} has to be in one of these squares: ${listCells(options)}. `
+          + `All of them touch ${listCells(targets)} (diagonals count), so ${targets.length === 1 ? 'that square' : 'those squares'} can't have a tent, whichever option is used.`
       };
     }
 
@@ -477,8 +524,8 @@
       return {
         title: 'Tent without a tree',
         relevant: args,
-        text: `A tent in ${listCells(args)} would need a tree of its own, but every tree it could belong to is already needed by the tents placed so far. `
-          + `So ${args.length === 1 ? 'this cell' : 'these cells'} can't have a tent.`
+        text: `A tent in ${listCells(args)} would need a tree of its own, but every tree next to ${args.length === 1 ? 'it' : 'them'} is already taken by a tent that is placed. `
+          + `So ${args.length === 1 ? 'this square' : 'these squares'} can't have a tent.`
       };
     }
 
@@ -495,41 +542,28 @@
     if (found.type === 'room') {
       return {
         cells: lineCells[found.line],
-        text: `Contradiction: ${lineName(found.line)} still needs ${tentCount(found.needed)}, but its open cells only have room for ${found.capacity}, because tents can't touch.`
+        text: `Contradiction: ${lineName(found.line)} still needs ${tentCount(found.needed)}, but the squares in it that can still hold a tent only have room for ${found.capacity}, because tents can't touch.`
       };
     }
     if (found.type === 'tents') {
       return {
         cells: [...found.tents, ...found.trees],
-        text: `Contradiction: the highlighted ${found.tents.length} tents can only belong to the highlighted ${found.trees.length} ${found.trees.length === 1 ? 'tree' : 'trees'}, so one of them would be left without a tree.`
+        text: `Contradiction: the highlighted ${found.tents.length} tents can only belong to the highlighted ${found.trees.length} ${found.trees.length === 1 ? 'tree' : 'trees'}, so one tent would be left without a tree.`
       };
     }
     if (found.type === 'trees') {
       return {
         cells: [...found.trees, ...found.cells],
-        text: `Contradiction: the highlighted ${found.trees.length} trees can only get their tent from the highlighted ${found.cells.length} ${found.cells.length === 1 ? 'cell' : 'cells'}, so one of them would be left without a tent.`
+        text: `Contradiction: the highlighted ${found.trees.length} trees can only get their tent from the highlighted ${found.cells.length} ${found.cells.length === 1 ? 'square' : 'squares'}, so one tree would be left without a tent.`
       };
     }
     if (found.type === 'needs-tent') {
       return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be a tent, but it can't have one.` };
     }
-    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be empty, but it already has a tent.` };
+    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to have no tent, but it already has one.` };
   };
 
   // ---- Input ------------------------------------------------------------------
-  let tool = 'tent';
-  const toolKeys = document.querySelectorAll('.key[data-tool]');
-  const setTool = (next) => {
-    tool = next;
-    toolKeys.forEach(key => {
-      const on = key.dataset.tool === next;
-      key.classList.toggle('active', on);
-      key.setAttribute('aria-pressed', String(on));
-    });
-  };
-  toolKeys.forEach(key => key.addEventListener('click', () => setTool(key.dataset.tool)));
-  setTool('tent');
-
   const isSolved = () => {
     const tents = cells.map((_, index) => index).filter(hasTent);
     if (tents.length !== treeCells.length) return false;
@@ -566,31 +600,24 @@
     submitCompletion();
   };
 
-  const applyTool = (index, which) => {
+  // Clicking a square cycles it: empty -> grass (no tent) -> tent -> empty.
+  const cycleCell = (index) => {
     if (deepInDepthActive || TREE[index]) return;
 
     const cell = cells[index];
     clearHintHighlights();
-    const had = cell.classList.contains(which);
-    cell.classList.remove('tent', 'grass');
-    if (!had) cell.classList.add(which);
+    if (cell.classList.contains('tent')) {
+      cell.classList.remove('tent');
+    } else if (cell.classList.contains('grass')) {
+      cell.classList.remove('grass');
+      cell.classList.add('tent');
+    } else {
+      cell.classList.add('grass');
+    }
     refresh();
   };
 
-  cells.forEach((cell, index) => {
-    cell.addEventListener('click', () => applyTool(index, tool));
-    // Right click uses the other tool.
-    cell.addEventListener('contextmenu', (event) => {
-      event.preventDefault();
-      applyTool(index, tool === 'tent' ? 'grass' : 'tent');
-    });
-  });
-
-  document.addEventListener('keydown', (event) => {
-    if (deepInDepthActive) return;
-    if (event.key === 't' || event.key === 'T') setTool('tent');
-    else if (event.key === 'x' || event.key === 'X') setTool('grass');
-  });
+  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
 
   updateCounts();
 
@@ -616,14 +643,14 @@
     hintDeep.hidden = true;
 
     if (window.matchMedia('(max-width: 54rem)').matches) {
-      const numpad = document.querySelector('.numpad');
+      const anchor = document.querySelector('.actions');
       const gameLayout = document.querySelector('.game-layout');
-      const numpadRect = numpad.getBoundingClientRect();
+      const anchorRect = anchor.getBoundingClientRect();
       const layoutRect = gameLayout.getBoundingClientRect();
-      hintMenu.style.setProperty('--hint-left', `${numpadRect.left - layoutRect.left}px`);
-      hintMenu.style.setProperty('--hint-top', `${numpadRect.top - layoutRect.top}px`);
-      hintMenu.style.setProperty('--hint-width', `${numpadRect.width}px`);
-      hintMenu.style.setProperty('--hint-height', `${numpadRect.height}px`);
+      hintMenu.style.setProperty('--hint-left', `${anchorRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${anchorRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${anchorRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${Math.max(anchorRect.height, 200)}px`);
     } else {
       hintMenu.style.removeProperty('--hint-left');
       hintMenu.style.removeProperty('--hint-top');
@@ -829,7 +856,7 @@
       return { noop: true, skippedPlacement: proves === '2' && grid[cell] === '2' };
     }
 
-    const title = `Contradiction search: can ${name} ${assumed === '2' ? 'have a tent' : 'be empty'}?`;
+    const title = `Contradiction search: can ${name} ${assumed === '2' ? 'have a tent' : 'have no tent'}?`;
     const base = [...grid];
     const st = [...grid];
     const frames = [];
@@ -861,7 +888,7 @@
     snapshot(
       'Assume',
       assumed === '2'
-        ? `Suppose ${name} has a tent. Then none of the cells touching it can have one (the red marks). Let's see what follows.`
+        ? `Suppose ${name} has a tent. Then none of the squares touching it can have one (the red marks). Let's see what follows.`
         : `Suppose ${name} has no tent. Let's see what follows.`,
       { relevant: [cell], marks: marksFor(beforeAssume) }
     );
@@ -1047,6 +1074,56 @@
       showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
     }
   });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the tents on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => cell.classList.contains('tent') || cell.classList.contains('grass'));
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('tent', 'grass', 'conflict'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    updateCounts();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
 
   // ---- Timer -----------------------------------------------------------------------
   const t0 = Date.now(), timer = document.getElementById('timer');
