@@ -1278,7 +1278,7 @@ def send_reset_email(to_email, reset_url):
     try:
         env = request.environ["workers.env"]
         api_key = env.RESEND_API_KEY
-        from_email = getattr(env, "EMAIL_FROM", "Puzzle Desk <noreply@puzzl.online>")
+        from_email = getattr(env, "EMAIL_FROM", "Puzzl Online <noreply@puzzl.online>")
     except (AttributeError, KeyError):
         return False, "Password reset email is not configured."
 
@@ -1292,9 +1292,9 @@ def send_reset_email(to_email, reset_url):
         payload = {
             "from": from_email,
             "to": [to_email],
-            "subject": "Reset your Puzzle Desk password",
+            "subject": "Reset your Puzzl Online password",
             "html": (
-                "<p>You requested a password reset for your Puzzle Desk account.</p>"
+                "<p>You requested a password reset for your Puzzl Online account.</p>"
                 f'<p><a href="{reset_url}">Reset your password</a></p>'
                 "<p>This link expires in 1 hour. If you did not request it, you can ignore this email.</p>"
             ),
