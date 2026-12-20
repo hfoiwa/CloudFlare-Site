@@ -3,7 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Puzzle Desk{% endblock %}</title>
+  <title>{% block title %}puzzl.online{% endblock %}</title>
+  <script>
+    (function () {
+      const key = "puzzl-theme";
+      const allowed = ["auto", "light", "dark", "dusk"];
+      let choice;
+      try {
+        choice = localStorage.getItem(key);
+      } catch (_) {}
+      if (!allowed.includes(choice)) choice = "auto";
+
+      const resolveTheme = () => choice === "auto"
+        ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+        : choice;
+
+      document.documentElement.dataset.themeChoice = choice;
+      document.documentElement.dataset.theme = resolveTheme();
+
+      window.puzzlTheme = {
+        key,
+        choice,
+        set(choiceName) {
+          if (!allowed.includes(choiceName)) return;
+          choice = choiceName;
+          try { localStorage.setItem(key, choice); } catch (_) {}
+          document.documentElement.dataset.themeChoice = choice;
+          document.documentElement.dataset.theme = choice === "auto"
+            ? (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+            : choice;
+        }
+      };
+
+      const media = window.matchMedia("(prefers-color-scheme: dark)");
+      const onSystemThemeChange = () => {
+        if (choice === "auto") {
+          document.documentElement.dataset.theme = media.matches ? "dark" : "light";
+        }
+      };
+      if (media.addEventListener) media.addEventListener("change", onSystemThemeChange);
+      else if (media.addListener) media.addListener(onSystemThemeChange);
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -11,7 +52,7 @@
 </head>
 <body>
   <header class="site-header">
-    <a class="brand" href="{{ url_for('index') }}">Puzzle Desk</a>
+    <a class="brand" href="{{ url_for('index') }}">puzzl.online</a>
     <nav class="nav">
       <a href="{{ url_for('index') }}">Games</a>
       {% if current_user.is_authenticated %}
@@ -23,6 +64,26 @@
       {% endif %}
     </nav>
   </header>
+
+  <div class="theme-bar">
+    <div class="theme-picker">
+      <button class="theme-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Choose color theme">
+        <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+          <path d="M12 3a9 9 0 1 0 0 18h1.25a1.75 1.75 0 0 0 1.1-3.11 1.75 1.75 0 0 1 1.1-3.11H18A3 3 0 0 0 21 12a9 9 0 0 0-9-9Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          <circle cx="7.5" cy="11" r="1.15" fill="currentColor"/>
+          <circle cx="9.5" cy="7.5" r="1.15" fill="currentColor"/>
+          <circle cx="14" cy="7" r="1.15" fill="currentColor"/>
+          <circle cx="17" cy="10" r="1.15" fill="currentColor"/>
+        </svg>
+      </button>
+      <div class="theme-menu" role="menu" aria-label="Color theme" hidden>
+        <button type="button" role="menuitemradio" aria-checked="true" data-theme-choice="auto"><span class="theme-swatch swatch-auto"></span>Auto</button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-theme-choice="light"><span class="theme-swatch swatch-light"></span>Light</button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-theme-choice="dark"><span class="theme-swatch swatch-dark"></span>Dark</button>
+        <button type="button" role="menuitemradio" aria-checked="false" data-theme-choice="dusk"><span class="theme-swatch swatch-dusk"></span>Dusk</button>
+      </div>
+    </div>
+  </div>
 
   {% with messages = get_flashed_messages(with_categories=true) %}
     {% if messages %}
@@ -36,6 +97,61 @@
 
   <main class="page">{% block content %}{% endblock %}</main>
 
-  <footer class="site-footer"><p>Puzzle Desk. A new daily puzzle every midnight UTC.</p></footer>
+  <footer class="site-footer"><p>&copy; 2026 puzzl.online. All rights reserved.</p></footer>
+
+  <script>
+    (function () {
+      const picker = document.querySelector(".theme-picker");
+      if (!picker) return;
+      const button = picker.querySelector(".theme-button");
+      const menu = picker.querySelector(".theme-menu");
+      const choices = picker.querySelectorAll("[data-theme-choice]");
+
+      const syncChoice = () => {
+        const choice = document.documentElement.dataset.themeChoice || "auto";
+        choices.forEach((item) => {
+          const selected = item.dataset.themeChoice === choice;
+          item.setAttribute("aria-checked", String(selected));
+          item.classList.toggle("selected", selected);
+        });
+      };
+
+      const closeMenu = () => {
+        menu.hidden = true;
+        button.setAttribute("aria-expanded", "false");
+      };
+
+      button.addEventListener("click", () => {
+        const opening = menu.hidden;
+        menu.hidden = !opening;
+        button.setAttribute("aria-expanded", String(opening));
+        if (opening) {
+          syncChoice();
+          const selected = menu.querySelector('[aria-checked="true"]');
+          if (selected) selected.focus();
+        }
+      });
+
+      choices.forEach((item) => {
+        item.addEventListener("click", () => {
+          window.puzzlTheme.set(item.dataset.themeChoice);
+          syncChoice();
+          closeMenu();
+          button.focus();
+        });
+      });
+
+      document.addEventListener("click", (event) => {
+        if (!picker.contains(event.target)) closeMenu();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          closeMenu();
+          button.focus();
+        }
+      });
+      syncChoice();
+    })();
+  </script>
 </body>
 </html>

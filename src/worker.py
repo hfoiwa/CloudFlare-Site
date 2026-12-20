@@ -7,6 +7,8 @@ import hashlib
 import hmac
 import secrets
 import random
+import re
+from datetime import datetime, timedelta, timezone
 from collections import Counter
 
 from enum import Enum
@@ -29,6 +31,9 @@ class GameType(Enum):
     TENTSANDTREES_EASY = 6
     TENTSANDTREES_MEDIUM = 7
     TENTSANDTREES_HARD = 8
+    KDOKU_EASY = 9
+    KDOKU_MEDIUM = 10
+    KDOKU_HARD = 11
 
 
 
@@ -40,7 +45,10 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.SUGURU_HARD : 42,
                         GameType.TENTSANDTREES_EASY : 47,
                         GameType.TENTSANDTREES_MEDIUM : 42,
-                        GameType.TENTSANDTREES_HARD : 50}
+                        GameType.TENTSANDTREES_HARD : 50,
+                        GameType.KDOKU_EASY : 43,
+                        GameType.KDOKU_MEDIUM : 57,
+                        GameType.KDOKU_HARD : 32}
 
 
 def get_db():
@@ -64,6 +72,7 @@ def js_row_to_dict(row):
         return {
             "id": row.id,
             "username": row.username,
+            "email": getattr(row, "email", None),
             "password_hash": row.password_hash,
         }
     except AttributeError:
@@ -802,6 +811,299 @@ def tentsandtrees_hint(mode="", seed=""):
     return {"success": True, "solution": board, "steps": puzzle["steps"]}
 
 
+# ---------------------------------------------------------------------------
+# K-doku
+#
+# Puzzle files (assets/KDOKU_<MODE>.txt) hold one puzzle per line, space separated:
+#   size <size*size region numbers (1, 2, ...)> <one clue per region> <size*size solution digits> <steps...>
+# A clue is a target number followed by + - x / (a region of one cell has no operation: that digit is given).
+# Cells are stored row by row. The solution may also be written as one string of digits.
+# ---------------------------------------------------------------------------
+
+KDOKU_MODES = ("easy", "medium", "hard")
+
+KDOKU_OP_SYMBOLS = {"+": "+", "-": "\u2212", "x": "\u00d7", "/": "\u00f7"}
+
+
+def parse_kdoku_clue(token):
+    token = token.lower().replace("*", "x")
+    op = "="
+    if token and token[-1] in "+-x/=":
+        op = token[-1]
+        token = token[:-1]
+    if not token.isdigit():
+        return None
+    return (op, int(token))
+
+
+def kdoku_evaluate(op, digits):
+    """Applies a cage's operation to its digits, None if it doesn't work for them."""
+    if op == "+":
+        return sum(digits)
+    if op == "=":
+        return digits[0] if len(digits) == 1 else None
+    if op == "x":
+        product = 1
+        for digit in digits:
+            product *= digit
+        return product
+
+    rest = list(digits)
+    top = max(rest)
+    rest.remove(top)
+    if op == "-":
+        return top - sum(rest)
+    if op == "/":
+        product = 1
+        for digit in rest:
+            product *= digit
+        if top % product != 0:
+            return None
+        return top // product
+    return None
+
+
+def parse_kdoku_line(line):
+    tokens = line.split()
+    if not tokens or not tokens[0].isdigit():
+        return None
+
+    size = int(tokens[0])
+    if size < 1 or size > 9:
+        return None
+    total = size * size
+    if len(tokens) < 1 + total:
+        return None
+
+    region_tokens = tokens[1:1 + total]
+    if not all(t.isdigit() and int(t) >= 1 for t in region_tokens):
+        return None
+    regions = [int(t) - 1 for t in region_tokens]
+
+    count = max(regions) + 1
+    cage_cells = [[] for _ in range(count)]
+    for cell, region in enumerate(regions):
+        cage_cells[region].append(cell)
+    if any(len(cells) == 0 for cells in cage_cells):
+        return None
+
+    pos = 1 + total
+    clue_tokens = tokens[pos:pos + count]
+    pos += count
+    if len(clue_tokens) != count:
+        return None
+
+    clues = []
+    givens = [0] * total
+    clue_labels = [""] * total
+    for group, token in enumerate(clue_tokens):
+        clue = parse_kdoku_clue(token)
+        if clue is None:
+            return None
+        op, target = clue
+
+        cells = cage_cells[group]
+        if op == "=" and len(cells) != 1:
+            return None
+
+        if len(cells) == 1:
+            # A cage of one cell is a given digit
+            if not 1 <= target <= size:
+                return None
+            givens[cells[0]] = target
+        else:
+            clue_labels[cells[0]] = f"{target}{KDOKU_OP_SYMBOLS[op]}"
+
+        clues.append([op, target])
+
+    solution = ""
+    while pos < len(tokens) and len(solution) < total:
+        solution += tokens[pos]
+        pos += 1
+    if len(solution) != total or any(ch not in "123456789"[:size] for ch in solution):
+        return None
+
+    return {
+        "size": size,
+        "regions": regions,
+        "cage_cells": cage_cells,
+        "clues": clues,
+        "givens": givens,
+        "clue_labels": clue_labels,
+        "solution": solution,
+        "steps": tokens[pos:],
+    }
+
+
+def verify_kdoku_solution(puzzle, submitted):
+    """A submitted board is solved if every row and column has each digit once and every cage fits its clue."""
+    size = puzzle["size"]
+
+    if submitted == puzzle["solution"]:
+        return True
+    if len(submitted) != size * size or any(ch not in "123456789"[:size] for ch in submitted):
+        return False
+
+    digits = [int(ch) for ch in submitted]
+    wanted = list(range(1, size + 1))
+
+    for i in range(size):
+        if sorted(digits[i * size:(i + 1) * size]) != wanted:
+            return False
+        if sorted(digits[i::size]) != wanted:
+            return False
+
+    for (op, target), cells in zip(puzzle["clues"], puzzle["cage_cells"]):
+        if kdoku_evaluate(op, [digits[cell] for cell in cells]) != target:
+            return False
+
+    return True
+
+
+def load_kdoku_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in KDOKU_MODES or not seed.isdigit():
+        return None
+
+    game_type = f"KDOKU_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+
+    puzzle = parse_kdoku_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+
+
+@app.get("/game/kdoku")
+def kdoku_menu():
+    return render_template("kdoku_menu.html", modes=KDOKU_MODES)
+
+
+@app.get("/game/kdoku/<mode>")
+def kdoku_randseed(mode=""):
+    if mode not in KDOKU_MODES:
+        return redirect("/game/kdoku")
+
+    lines = fetch_asset_lines(f"KDOKU_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_kdoku_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/kdoku")
+
+    return redirect(f"/game/kdoku/{mode}/{random.choice(valid_seeds)}")
+
+
+@app.route("/game/kdoku/<mode>/<seed>", methods=["GET", "POST"])
+def kdoku_ingame(mode="", seed=""):
+    loaded = load_kdoku_puzzle(mode, seed)
+
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/kdoku")
+
+    game_type, intseed, puzzle = loaded
+    size = puzzle["size"]
+
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != size * size:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if not verify_kdoku_solution(puzzle, submitted_solution):
+            return {"success": False, "reason": "incorrect_solution"}
+
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+
+        return {"success": True}
+
+    givens = puzzle["givens"]
+
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "label": mode.capitalize(),
+        "size": size,
+        "board": [givens[r * size:(r + 1) * size] for r in range(size)],
+        "regions": [puzzle["regions"][r * size:(r + 1) * size] for r in range(size)],
+        "regions_flat": puzzle["regions"],
+        "clues": puzzle["clues"],
+        "clue_labels": [puzzle["clue_labels"][r * size:(r + 1) * size] for r in range(size)],
+        "puzzle_id": intseed,
+    }
+
+    return render_template("kdoku_ingame.html", **page_data)
+
+
+@app.get("/game/kdoku/<mode>/<seed>/hint")
+def kdoku_hint(mode="", seed=""):
+    loaded = load_kdoku_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+
+    game_type, intseed, puzzle = loaded
+    size = puzzle["size"]
+
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+
+    solution = puzzle["solution"]
+    board = [[int(solution[r * size + c]) for c in range(size)] for r in range(size)]
+
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
 def format_completion_time(seconds):
     seconds = max(0, int(seconds))
     minutes, remaining = divmod(seconds, 60)
@@ -833,6 +1135,9 @@ def profile():
         elif game_type.startswith("TENTSANDTREES_"):
             game_name = "Tents & Trees"
             difficulty = game_type.removeprefix("TENTSANDTREES_").title()
+        elif game_type.startswith("KDOKU_"):
+            game_name = "K-doku"
+            difficulty = game_type.removeprefix("KDOKU_").title()
         else:
             game_name = "Sudoku"
             difficulty = game_type.removeprefix("SUDOKU_").title()
@@ -870,6 +1175,7 @@ def profile():
 def register():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
+        email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
 
         if len(username) < 3:
@@ -877,6 +1183,9 @@ def register():
             return render_template("register.html")
         if len(password) < 8:
             flash("Password must be at least 8 characters.", "error")
+            return render_template("register.html")
+        if email and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+            flash("Please enter a valid email address.", "error")
             return render_template("register.html")
 
         existing = d1_first(
@@ -887,10 +1196,20 @@ def register():
             flash("That username is already taken.", "error")
             return render_template("register.html")
 
+        if email:
+            existing_email = d1_first(
+                "SELECT id FROM accounts WHERE email = ? COLLATE NOCASE",
+                email,
+            )
+            if existing_email:
+                flash("That email is already registered.", "error")
+                return render_template("register.html")
+
         try:
             d1_run(
-                "INSERT INTO accounts (username, password_hash) VALUES (?, ?)",
+                "INSERT INTO accounts (username, email, password_hash) VALUES (?, ?, ?)",
                 username,
+                email or None,
                 hash_password(password),
             )
         except Exception:
@@ -911,12 +1230,13 @@ def register():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
-        username = request.form.get("username", "").strip()
+        identifier = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
 
         account = d1_first(
-            "SELECT id, username, password_hash FROM accounts WHERE username = ? COLLATE NOCASE",
-            username,
+            "SELECT id, username, password_hash FROM accounts WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE",
+            identifier,
+            identifier,
         )
         if not account or not verify_password(password, account["password_hash"]):
             flash("Invalid username or password.", "error")
@@ -954,7 +1274,135 @@ def user_loader(userid: str):
     return Account(account["id"], account["username"])
 
 
+def send_reset_email(to_email, reset_url):
+    try:
+        env = request.environ["workers.env"]
+        api_key = env.RESEND_API_KEY
+        from_email = getattr(env, "EMAIL_FROM", "Puzzle Desk <noreply@puzzl.online>")
+    except (AttributeError, KeyError):
+        return False, "Password reset email is not configured."
 
+    if not api_key:
+        return False, "Password reset email is not configured."
+
+    try:
+        from js import fetch, Object  # type: ignore[import-not-found]
+
+        import json
+        payload = {
+            "from": from_email,
+            "to": [to_email],
+            "subject": "Reset your Puzzle Desk password",
+            "html": (
+                "<p>You requested a password reset for your Puzzle Desk account.</p>"
+                f'<p><a href="{reset_url}">Reset your password</a></p>'
+                "<p>This link expires in 1 hour. If you did not request it, you can ignore this email.</p>"
+            ),
+        }
+        options = to_js(
+            {
+                "method": "POST",
+                "headers": {
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                "body": json.dumps(payload),
+            },
+            dict_converter=Object.fromEntries,
+        )
+        response = ffi.run_sync(fetch("https://api.resend.com/emails", options))
+        if response.status >= 200 and response.status < 300:
+            return True, ""
+        return False, "Could not send the password reset email."
+    except Exception:
+        return False, "Could not send the password reset email."
+
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        identifier = request.form.get("identifier", "").strip().lower()
+        account = d1_first(
+            "SELECT id, username, email FROM accounts WHERE username = ? COLLATE NOCASE OR email = ? COLLATE NOCASE",
+            identifier,
+            identifier,
+        )
+
+        if not account:
+            flash("If an account matches that username or email, reset instructions will be sent.", "success")
+            return render_template("forgot_password.html")
+
+        if not account.get("email"):
+            flash("This account does not have an email address, so its password cannot be reset.", "error")
+            return render_template("forgot_password.html")
+
+        raw_token = secrets.token_urlsafe(32)
+        token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+        expires_at = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S")
+
+        d1_run(
+            "UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE account_id = ? AND used_at IS NULL",
+            account["id"],
+        )
+        d1_run(
+            "INSERT INTO password_reset_tokens (account_id, token_hash, expires_at) VALUES (?, ?, ?)",
+            account["id"],
+            token_hash,
+            expires_at,
+        )
+
+        reset_url = url_for("reset_password", token=raw_token, _external=True)
+        sent, error = send_reset_email(account["email"], reset_url)
+        if sent:
+            flash("Password reset instructions have been sent to your email.", "success")
+        else:
+            flash(error, "error")
+        return render_template("forgot_password.html")
+
+    return render_template("forgot_password.html")
+
+
+@app.route("/reset-password/<token>", methods=["GET", "POST"])
+def reset_password(token):
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    reset = d1_first(
+        "SELECT account_id, expires_at, used_at FROM password_reset_tokens WHERE token_hash = ?",
+        token_hash,
+    )
+
+    if not reset or reset.get("used_at"):
+        flash("This password reset link is invalid or has already been used.", "error")
+        return redirect(url_for("login"))
+
+    expires_at = str(reset["expires_at"])
+    if expires_at < now:
+        flash("This password reset link has expired.", "error")
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        password = request.form.get("password", "")
+        confirm = request.form.get("confirm_password", "")
+        if len(password) < 8:
+            flash("Password must be at least 8 characters.", "error")
+            return render_template("reset_password.html", token=token)
+        if password != confirm:
+            flash("Passwords do not match.", "error")
+            return render_template("reset_password.html", token=token)
+
+        d1_run(
+            "UPDATE accounts SET password_hash = ? WHERE id = ?",
+            hash_password(password),
+            reset["account_id"],
+        )
+        d1_run(
+            "UPDATE password_reset_tokens SET used_at = CURRENT_TIMESTAMP WHERE token_hash = ?",
+            token_hash,
+        )
+        flash("Your password has been reset. You can now log in.", "success")
+        return redirect(url_for("login"))
+
+    return render_template("reset_password.html", token=token)
 
 
 class Default(WorkerEntrypoint):

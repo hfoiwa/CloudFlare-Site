@@ -20,7 +20,7 @@
   }
   .region-lines path {
     fill: none;
-    stroke: var(--region-line, currentColor);
+    stroke: var(--grid-strong, var(--ink));
     stroke-width: 2px;
     stroke-linecap: square;
     vector-effect: non-scaling-stroke;
@@ -28,8 +28,11 @@
 
 
   .suguru-board .cell.selected {
-    background-color: color-mix(var(--region-tint, transparent),#888888) !important;
+    background-color: color-mix(in srgb, var(--region-tint, transparent) 82%, var(--accent) 18%) !important;
     background-image: none !important;
+    color: var(--ink);
+    outline: 1px solid color-mix(in srgb, var(--grid-strong, var(--ink)) 35%, transparent);
+    outline-offset: -1px;
   }
 
   /* Confirmation popup over the board */
@@ -270,11 +273,9 @@
 
   applyRegionColors();
 
-  // Region lines use one fixed color (the color of the pre-placed digits) instead of each cell's own
-  // text color, which differs between given and typed digits.
+  // Region lines follow the active theme through --grid-strong.
   const board = document.getElementById('board');
-  const lineSource = document.querySelector('.cell.given') || board;
-  board.style.setProperty('--region-line', getComputedStyle(lineSource).color);
+  board.style.setProperty('--region-line', 'var(--grid-strong, var(--ink))');
 
   // Region boundaries as continuous SVG lines laid over the cell area.
   const SVG_NS = 'http://www.w3.org/2000/svg';

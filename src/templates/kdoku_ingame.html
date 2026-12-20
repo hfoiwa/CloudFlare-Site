@@ -1,0 +1,1465 @@
+{% extends "base.html" %}
+{% block title %}K-doku · {{ label or 'Game' }}{% endblock %}
+{% block content %}
+{# Expects: size, board (size x size ints, 0 = empty: single-cell cages are given digits), regions (size x size 0-based cage ids),
+   regions_flat (flat list of cage ids), clues ([operation, target] per cage), clue_labels (size x size, the clue text
+   for the first cell of every cage with more than one cell), label, mode, seed #}
+<style>
+  .kd-board {
+    position: relative;
+    grid-template-columns: repeat(var(--size), 1fr);
+    grid-template-rows: repeat(var(--size), 1fr);
+    aspect-ratio: 1;
+  }
+  .kd-board .cell { position: relative; border-radius: 0; }
+
+  /* The clue of a cage sits in the top-left corner of its first cell. */
+  .kd-board .cell[data-clue]::before {
+    content: attr(data-clue);
+    position: absolute;
+    top: 2px;
+    left: 4px;
+    z-index: 1;
+    font-size: clamp(0.55rem, 1.7vw, 0.8rem);
+    font-weight: 600;
+    line-height: 1;
+    pointer-events: none;
+  }
+  .kd-board .cell[data-clue] .cell-notes { padding-top: 0.9em; box-sizing: border-box; }
+
+  /* Cage boundaries: one SVG overlay of continuous lines, so no slivers can appear between cell borders. */
+  .region-lines {
+    position: absolute;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .region-lines path {
+    fill: none;
+    stroke: var(--grid-strong, var(--ink));
+    stroke-width: 2px;
+    stroke-linecap: square;
+    vector-effect: non-scaling-stroke;
+  }
+
+  /* Cage colors and selection follow the same visual language as Suguru. */
+  .kd-board .cell {
+    background-image: linear-gradient(var(--region-tint, transparent), var(--region-tint, transparent));
+  }
+  .kd-board .cell.selected {
+    background-color: color-mix(in srgb, var(--region-tint, transparent) 82%, var(--accent) 18%) !important;
+    background-image: none !important;
+    color: var(--ink);
+    outline: 1px solid color-mix(in srgb, var(--grid-strong, var(--ink)) 35%, transparent);
+    outline-offset: -1px;
+  }
+
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .board-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .board-confirm[hidden] { display: none; }
+  .board-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .board-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .board-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+  /* Mobile: Notes and Hint on the first row, Erase and Clear below, Leave game last. */
+  @media (max-width: 54rem) {
+    .side .actions { display: grid; grid-template-columns: 1fr 1fr; }
+    .side .actions > button { grid-column: auto; }
+    .side .actions #notes { order: 1; }
+    .side .actions #hint { order: 2; }
+    .side .actions #erase { order: 3; }
+    .side .actions #clear { order: 4; }
+    .side .actions > a { order: 5; grid-column: 1 / -1; }
+  }
+
+  .hint-menu { overflow-y: auto; }
+  .hint-rule-explain {
+    margin: 0.4rem 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+  .cell.hint-relevant {
+    background-color: rgba(255, 193, 7, 0.28);
+    outline: 2px solid rgba(255, 160, 0, 0.55);
+    outline-offset: -2px;
+  }
+  .cell.hint-contradiction {
+    background-color: rgba(217, 83, 79, 0.35);
+    outline: 2px solid rgba(217, 83, 79, 0.85);
+    outline-offset: -2px;
+  }
+  /* In-depth contradiction search: the assumed digit and digits deduced from it */
+  .cell.sim-assumed { font-weight: 700; color: #c0392b; }
+  .cell.sim-placed { font-style: italic; color: #2a6fdb; }
+  .cell-notes .candidate-board-removing {
+    color: #fff;
+    background: #d9534f;
+    border-radius: 3px;
+    font-weight: 700;
+  }
+  .cell-notes .candidate-board-removed {
+    color: #d9534f;
+    opacity: 0.55;
+    text-decoration: line-through;
+  }
+  .kd-board .cell.peer {
+    background-color: var(--teal-tint);
+  }
+</style>
+
+<div class="game-layout">
+  <section class="board-wrap">
+    <div class="board kd-board" id="board" role="grid" aria-label="K-doku board" style="--size: {{ size }};">
+      {% for row in board %}{% set r = loop.index0 %}
+        {% for value in row %}{% set c = loop.index0 %}
+        <button type="button" role="gridcell"
+          class="cell{% if value %} given{% endif %}"
+          data-row="{{ r }}" data-col="{{ c }}" data-region="{{ regions[r][c] }}"{% if clue_labels[r][c] %} data-clue="{{ clue_labels[r][c] }}"{% endif %}
+          aria-label="Row {{ r + 1 }}, column {{ c + 1 }}{% if clue_labels[r][c] %}, cage {{ clue_labels[r][c] }}{% endif %}"
+          {% if value %}disabled{% endif %}>{{ value if value else '' }}</button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+
+    <div class="board-confirm" id="clear-confirm" hidden>
+      <div class="board-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="board-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="status">
+      <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
+      <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="numpad" role="group" aria-label="Number pad">
+      {% for n in range(1, size + 1) %}<button type="button" class="key" data-num="{{ n }}">{{ n }}</button>{% endfor %}
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="erase">Erase</button>
+      <button type="button" class="btn btn-ghost" id="notes" aria-pressed="false">Notes</button>
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
+      <a class="btn btn-ghost" href="{{ url_for('kdoku_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <p class="hint-rule-explain" id="hint-rule-explain"></p>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+  const SIZE = {{ size }};
+  const ROWS = SIZE;
+  const COLS = SIZE;
+  const REGION_OF = {{ regions_flat | tojson }};
+  const CLUES = {{ clues | tojson }};
+  const FULL_DIGITS = '123456789'.slice(0, SIZE);
+
+  const cells = Array.from(document.querySelectorAll('.cell'));
+  let active = null;
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
+  let deepInDepthActive = false;
+  let notesEnabled = false;
+  const noteSets = new Map(cells.map(cell => [cell, new Set()]));
+
+  // ---- Board geometry -------------------------------------------------------
+  const cageCells = [];
+  REGION_OF.forEach((region, index) => {
+    if (!cageCells[region]) cageCells[region] = [];
+    cageCells[region].push(index);
+  });
+
+  const rowOf = (index) => Math.floor(index / SIZE);
+  const colOf = (index) => index % SIZE;
+
+  // Lines are the rows followed by the columns.
+  const lines = [];
+  for (let i = 0; i < SIZE; i += 1) lines.push(Array.from({ length: SIZE }, (_, j) => i * SIZE + j));
+  for (let i = 0; i < SIZE; i += 1) lines.push(Array.from({ length: SIZE }, (_, j) => j * SIZE + i));
+  // Cells sharing a row or a column with each cell
+  const peers = cells.map((_, index) => [...lines[rowOf(index)], ...lines[SIZE + colOf(index)]].filter(other => other !== index));
+
+  const cellName = (index) => `R${rowOf(index) + 1}C${colOf(index) + 1}`;
+  const cellList = (indexes) => indexes.map(cellName).join(', ');
+  const lineName = (line) => (line < SIZE ? `row ${line + 1}` : `column ${line - SIZE + 1}`);
+  const OP_SYMBOLS = { '+': '+', '-': '\u2212', 'x': '\u00d7', '/': '\u00f7', '=': '' };
+  const clueText = (group) => `${CLUES[group][1]}${OP_SYMBOLS[CLUES[group][0]]}`;
+  const sortedDigits = (digits) => [...digits].sort().join(', ');
+
+  // Cage lines follow the active theme through --grid-strong.
+  const board = document.getElementById('board');
+  board.style.setProperty('--region-line', 'var(--grid-strong, var(--ink))');
+
+  // Region boundaries as continuous SVG lines laid over the cell area.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const regionLines = document.createElementNS(SVG_NS, 'svg');
+  regionLines.setAttribute('class', 'region-lines');
+  regionLines.setAttribute('viewBox', `0 0 ${COLS} ${ROWS}`);
+  regionLines.setAttribute('preserveAspectRatio', 'none');
+  regionLines.setAttribute('aria-hidden', 'true');
+
+  const regionPath = document.createElementNS(SVG_NS, 'path');
+  let pathData = '';
+  for (let row = 1; row < ROWS; row += 1) {
+    let start = -1;
+    for (let col = 0; col <= COLS; col += 1) {
+      const differs = col < COLS && REGION_OF[(row - 1) * COLS + col] !== REGION_OF[row * COLS + col];
+      if (differs && start === -1) start = col;
+      if (!differs && start !== -1) {
+        pathData += `M${start} ${row}H${col}`;
+        start = -1;
+      }
+    }
+  }
+  for (let col = 1; col < COLS; col += 1) {
+    let start = -1;
+    for (let row = 0; row <= ROWS; row += 1) {
+      const differs = row < ROWS && REGION_OF[row * COLS + col - 1] !== REGION_OF[row * COLS + col];
+      if (differs && start === -1) start = row;
+      if (!differs && start !== -1) {
+        pathData += `M${col} ${start}V${row}`;
+        start = -1;
+      }
+    }
+  }
+  regionPath.setAttribute('d', pathData);
+  regionLines.appendChild(regionPath);
+  board.appendChild(regionLines);
+
+  // Keep the overlay exactly on top of the cells, whatever padding or borders the board has.
+  const positionRegionLines = () => {
+    const boardRect = board.getBoundingClientRect();
+    const first = cells[0].getBoundingClientRect();
+    const last = cells[cells.length - 1].getBoundingClientRect();
+    const originX = boardRect.left + board.clientLeft;
+    const originY = boardRect.top + board.clientTop;
+    regionLines.style.left = `${first.left - originX}px`;
+    regionLines.style.top = `${first.top - originY}px`;
+    regionLines.style.width = `${last.right - first.left}px`;
+    regionLines.style.height = `${last.bottom - first.top}px`;
+  };
+  positionRegionLines();
+  window.addEventListener('resize', positionRegionLines);
+  if (window.ResizeObserver) new ResizeObserver(positionRegionLines).observe(board);
+
+  // ---- Cage clues -------------------------------------------------------------
+  // Applies a cage's operation to its digits. Returns null if the operation doesn't work for them.
+  const evaluate = (op, digits) => {
+    if (op === '+') return digits.reduce((sum, digit) => sum + digit, 0);
+    if (op === '=') return digits.length === 1 ? digits[0] : null;
+    if (op === 'x') return digits.reduce((product, digit) => product * digit, 1);
+
+    const rest = [...digits];
+    const top = Math.max(...rest);
+    rest.splice(rest.indexOf(top), 1);
+    if (op === '-') return top - rest.reduce((sum, digit) => sum + digit, 0);
+    if (op === '/') {
+      const product = rest.reduce((acc, digit) => acc * digit, 1);
+      return top % product !== 0 ? null : top / product;
+    }
+    return null;
+  };
+
+  // All digit assignments (as arrays of digit characters) of a cage that give its target.
+  // Cells of the cage in the same row or column must differ.
+  const tupleCache = new Map();
+  const getTuples = (group) => {
+    if (tupleCache.has(group)) return tupleCache.get(group);
+
+    const members = cageCells[group];
+    const [op, target] = CLUES[group];
+    const result = [];
+    const current = [];
+
+    const rec = (i, acc) => {
+      if (i === members.length) {
+        if (evaluate(op, current) === target) result.push(current.map(String));
+        return;
+      }
+
+      for (let digit = 1; digit <= SIZE; digit += 1) {
+        // Sums and products can only grow, so stop once the target is passed.
+        if (op === '+' && acc + digit > target) break;
+        if (op === 'x' && acc * digit > target) break;
+
+        let clash = false;
+        for (let j = 0; j < i; j += 1) {
+          if (current[j] === digit && (rowOf(members[j]) === rowOf(members[i]) || colOf(members[j]) === colOf(members[i]))) {
+            clash = true;
+            break;
+          }
+        }
+        if (clash) continue;
+
+        current.push(digit);
+        rec(i + 1, op === '+' ? acc + digit : acc * digit);
+        current.pop();
+      }
+    };
+
+    rec(0, op === '+' ? 0 : 1);
+    tupleCache.set(group, result);
+    return result;
+  };
+
+  // ---- Candidates -----------------------------------------------------------
+  let candidates = [];
+
+  // Eliminations found by hint steps ("cell:digit"). They are kept so later steps still work after a rebuild.
+  const hintEliminations = new Set();
+
+  // A cell showing notes has digit text inside it, so textContent is NOT a placed value there.
+  const cellValue = (cell) => (cell.classList.contains('has-notes') ? '' : cell.textContent.trim());
+
+  const rebuildCandidates = () => {
+    candidates = cells.map(() => new Set(FULL_DIGITS));
+
+    cells.forEach((cell, index) => {
+      const value = cellValue(cell);
+      if (value) candidates[index] = new Set([value]);
+    });
+
+    cells.forEach((cell, index) => {
+      const value = cellValue(cell);
+      if (!value) return;
+      peers[index].forEach(peer => {
+        if (!cellValue(cells[peer])) candidates[peer].delete(value);
+      });
+    });
+
+    hintEliminations.forEach(key => {
+      const [index, digit] = key.split(':');
+      if (!cellValue(cells[Number(index)])) candidates[Number(index)].delete(digit);
+    });
+  };
+
+  rebuildCandidates();
+
+  const renderNotes = (cell) => {
+    const notes = noteSets.get(cell);
+    if (!notes || notes.size === 0) {
+      cell.classList.remove('has-notes');
+      cell.innerHTML = '';
+      return;
+    }
+
+    cell.classList.add('has-notes');
+    cell.innerHTML = '<div class="cell-notes"></div>';
+    const grid = cell.querySelector('.cell-notes');
+    for (let digit = 1; digit <= 9; digit += 1) {
+      const note = document.createElement('span');
+      note.textContent = notes.has(digit) ? String(digit) : '';
+      grid.appendChild(note);
+    }
+  };
+
+  // A conflict is a digit that repeats in its row or column, or digits in a cage that
+  // no combination for its clue can have.
+  const updateConflicts = () => {
+    cells.forEach(cell => cell.classList.remove('conflict'));
+
+    cells.forEach((cell, index) => {
+      if (cell.classList.contains('given')) return;
+      const value = cellValue(cell);
+      if (!value) return;
+      if (peers[index].some(peer => cellValue(cells[peer]) === value)) cell.classList.add('conflict');
+    });
+
+    cageCells.forEach((members, group) => {
+      if (members.length === 1) return;
+      const values = members.map(index => cellValue(cells[index]));
+      if (values.every(value => !value)) return;
+
+      const fits = getTuples(group).some(tuple => values.every((value, i) => !value || tuple[i] === value));
+      if (!fits) {
+        members.forEach(index => {
+          if (!cells[index].classList.contains('given') && cellValue(cells[index])) cells[index].classList.add('conflict');
+        });
+      }
+    });
+  };
+
+  // ---- Selection and input --------------------------------------------------
+  const select = (el) => {
+    if (deepInDepthActive) return;
+
+    active = el;
+    cells.forEach(c => c.classList.remove('selected', 'peer', 'hint-relevant', 'hint-contradiction'));
+    if (!el) return;
+    el.classList.add('selected');
+  };
+
+  const clearCell = (cell) => {
+    noteSets.get(cell).clear();
+    cell.classList.remove('has-notes');
+    cell.innerHTML = '';
+    cell.textContent = '';
+  };
+
+  const put = (v) => {
+    if (deepInDepthActive) return;
+
+    if (active && !active.disabled) {
+      active.classList.remove('hint-wrong', 'hint-target');
+
+      if (v === '') {
+        clearCell(active);
+        rebuildCandidates();
+        updateConflicts();
+        select(active);
+        return;
+      }
+
+      if (Number(v) < 1 || Number(v) > SIZE) return;
+
+      if (notesEnabled) {
+        if (active.classList.contains('given')
+          || (!active.classList.contains('has-notes') && active.textContent.trim())) return;
+
+        const digit = Number(v);
+        const notes = noteSets.get(active);
+        if (notes.has(digit)) notes.delete(digit);
+        else notes.add(digit);
+        active.textContent = '';
+        renderNotes(active);
+      } else {
+        noteSets.get(active).clear();
+        active.classList.remove('has-notes');
+        active.innerHTML = '';
+        active.textContent = v;
+        rebuildCandidates();
+        updateConflicts();
+        submitCompletion();
+      }
+
+      select(active);
+    }
+  };
+  cells.forEach(c => c.addEventListener('click', () => select(c)));
+  document.querySelectorAll('.key').forEach(k => k.addEventListener('click', () => put(k.dataset.num)));
+
+  const notesButton = document.getElementById('notes');
+  notesButton.addEventListener('click', () => {
+    notesEnabled = !notesEnabled;
+    notesButton.setAttribute('aria-pressed', String(notesEnabled));
+    notesButton.classList.toggle('active', notesEnabled);
+  });
+
+  document.getElementById('erase').addEventListener('click', () => {
+    if (active && !active.disabled && !deepInDepthActive) {
+      active.classList.remove('hint-wrong', 'hint-target');
+      clearCell(active);
+      rebuildCandidates();
+      updateConflicts();
+      select(active);
+    }
+  });
+
+  // ---- Hint UI --------------------------------------------------------------
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const hintRuleExplain = document.getElementById('hint-rule-explain');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const numpad = document.querySelector('.numpad');
+      const gameLayout = document.querySelector('.game-layout');
+      const numpadRect = numpad.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${numpadRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${numpadRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${numpadRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${numpadRect.height}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  let deepRecords = [];
+  let lastHintPlaced = new Set();
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  // Puts the board back the way it was before the in-depth view replaced notes with candidates.
+  const closeInDepth = () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        const baseline = deepBaselineBoard[index];
+        if (baseline.given) return;
+
+        noteSets.get(cell).clear();
+
+        if (baseline.hasNotes && baseline.notes.size > 0) {
+          baseline.notes.forEach(digit => noteSets.get(cell).add(digit));
+          cell.textContent = '';
+          renderNotes(cell);
+          return;
+        }
+
+        cell.classList.remove('has-notes');
+        cell.innerHTML = '';
+        cell.textContent = baseline.text || '';
+      });
+
+      rebuildCandidates();
+      deepBaselineBoard = null;
+    }
+
+    cells.forEach(cell => cell.classList.remove('hint-relevant', 'hint-contradiction', 'sim-assumed', 'sim-placed'));
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
+  };
+
+  hintClose.addEventListener('click', () => {
+    closeInDepth();
+    hintMenu.hidden = true;
+  });
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    showHintMenu('Loading hint…');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('kdoku_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      showHintMenu('Could not load a hint.');
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  // Every in-depth view is a "frame": candidates to show, marks on candidates, highlighted cells
+  // and (for the contradiction search) digits that only exist inside the assumption.
+  const frameFromRecord = (record, viewIndex) => {
+    const marks = {};
+    (record.removed || []).forEach(({ index, digit }) => {
+      if (!marks[index]) marks[index] = {};
+      marks[index][String(digit)] = viewIndex === 0 ? 'removing' : 'removed';
+    });
+
+    return {
+      title: record.title,
+      label: viewIndex === 0 ? 'Before' : 'After',
+      explanation: record.explanation || '',
+      relevant: record.relevant || [],
+      contradiction: [],
+      cands: viewIndex === 0 ? record.before : record.after,
+      values: null,
+      marks
+    };
+  };
+
+  const renderFrame = (frame) => {
+    hintRuleTitle.textContent = frame.title;
+    hintRuleExplain.textContent = frame.explanation || '';
+
+    const relevant = new Set(frame.relevant || []);
+    const contradiction = new Set(frame.contradiction || []);
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('hint-relevant', relevant.has(index) && !contradiction.has(index));
+      cell.classList.toggle('hint-contradiction', contradiction.has(index));
+      cell.classList.remove('sim-assumed', 'sim-placed');
+    });
+
+    cells.forEach((cell, index) => {
+      const baseline = deepBaselineBoard[index];
+      // Digits placed by this hint are not shown: the cell shows its valid digits instead.
+      const placedByHint = lastHintPlaced.has(index);
+      if (baseline.given || (baseline.text && !placedByHint)) return;
+
+      const simValue = frame.values ? frame.values[index] : '';
+      if (simValue) {
+        cell.classList.remove('has-notes');
+        cell.innerHTML = '';
+        cell.textContent = simValue;
+        cell.classList.add(frame.assumed === index ? 'sim-assumed' : 'sim-placed');
+        return;
+      }
+
+      const marks = (frame.marks && frame.marks[index]) || {};
+      const visible = frame.cands[index];
+
+      cell.classList.add('has-notes');
+      cell.innerHTML = '';
+      cell.textContent = '';
+
+      const grid = document.createElement('div');
+      grid.className = 'cell-notes';
+      for (let digit = 1; digit <= 9; digit += 1) {
+        const key = String(digit);
+        const note = document.createElement('span');
+        if (marks[key]) {
+          // "removing": about to be removed. "removed": shown struck through.
+          note.textContent = key;
+          note.className = marks[key] === 'removing' ? 'candidate-board-removing' : 'candidate-board-removed';
+        } else if (visible.has(key)) {
+          note.textContent = key;
+        }
+        grid.appendChild(note);
+      }
+      cell.appendChild(grid);
+    });
+  };
+
+  const showTimelineState = () => {
+    const frame = deepTimeline[deepTimelineIndex];
+    renderFrame(frame);
+    candidateStateLabel.textContent = deepTimeline.length > 2
+      ? `${frame.label} · ${deepTimelineIndex + 1}/${deepTimeline.length}`
+      : frame.label;
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+  };
+
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+
+    deepBaselineBoard = cells.map((cell) => {
+      const hasNotes = cell.classList.contains('has-notes');
+      return {
+        text: hasNotes ? '' : cell.textContent.trim(),
+        given: cell.classList.contains('given'),
+        hasNotes,
+        notes: new Set(noteSets.get(cell))
+      };
+    });
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      if (record.frames) {
+        record.frames.forEach(frame => deepTimeline.push(frame));
+      } else {
+        deepTimeline.push(frameFromRecord(record, 0));
+        deepTimeline.push(frameFromRecord(record, 1));
+      }
+    });
+
+    deepTimelineIndex = 0;
+    hintInDepth.hidden = false;
+    hintDeep.hidden = true;
+    showTimelineState();
+  };
+
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      showTimelineState();
+    }
+  });
+  candidateNext.addEventListener('click', () => {
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      showTimelineState();
+    }
+  });
+
+  // ---- Solver (mirrors the rules in kdokusolver.py) ---------------------------------
+  const cloneCandidateState = (state) => state.map(set => new Set(set));
+  const subsetNames = { 2: 'pair', 3: 'triple', 4: 'quad' };
+
+  const digitCombos = (items, size) => {
+    const result = [];
+    const build = (start, current) => {
+      if (current.length === size) {
+        result.push([...current]);
+        return;
+      }
+      for (let i = start; i < items.length; i += 1) {
+        current.push(items[i]);
+        build(i + 1, current);
+        current.pop();
+      }
+    };
+    build(0, []);
+    return result;
+  };
+
+  // A simulated board: placed digits and what every cell can still be.
+  const makeSimState = () => ({ values: cells.map(cellValue), cands: cloneCandidateState(candidates) });
+
+  const cloneSim = (st) => ({ values: [...st.values], cands: cloneCandidateState(st.cands) });
+
+  const diffMarks = (prev, next) => {
+    const marks = {};
+    next.cands.forEach((set, index) => {
+      if (prev.values[index] || next.values[index]) return;
+      prev.cands[index].forEach(digit => {
+        if (!set.has(digit)) {
+          if (!marks[index]) marks[index] = {};
+          marks[index][digit] = 'removed';
+        }
+      });
+    });
+    return marks;
+  };
+
+  const simUpdateParams = (st, index) => {
+    const digit = st.values[index];
+    st.cands[index] = new Set([digit]);
+    peers[index].forEach(other => st.cands[other].delete(digit));
+  };
+
+  // The digits not placed in a row or column yet
+  const lineRemaining = (st, line) => {
+    const placed = new Set(lines[line].map(cell => st.values[cell]).filter(Boolean));
+    return [...FULL_DIGITS].filter(digit => !placed.has(digit));
+  };
+
+  // The digit combinations a cage can still have
+  const getAlive = (st, group) => {
+    const members = cageCells[group];
+    return getTuples(group).filter(tuple => tuple.every((digit, i) => st.cands[members[i]].has(digit)));
+  };
+
+  const cageHasAlive = (st, group) => {
+    const members = cageCells[group];
+    return getTuples(group).some(tuple => tuple.every((digit, i) => st.cands[members[i]].has(digit)));
+  };
+
+  // Narrows down the unset cells of a cage to the digits in the combinations given.
+  const getCageChanges = (st, group, alive) => {
+    const changes = [];
+    cageCells[group].forEach((cell, i) => {
+      if (st.values[cell]) return;
+      const possible = new Set(alive.map(tuple => tuple[i]));
+      const kept = new Set([...st.cands[cell]].filter(digit => possible.has(digit)));
+      if (kept.size !== st.cands[cell].size) changes.push([cell, kept]);
+    });
+    return changes;
+  };
+
+  // A contradiction is a cell with no valid digits, a digit with no place left in a row or column,
+  // or a cage with no digit combination left.
+  const simFindContradiction = (st) => {
+    for (let index = 0; index < st.values.length; index += 1) {
+      if (!st.values[index] && st.cands[index].size === 0) return { type: 'cell', cell: index };
+    }
+    for (let line = 0; line < lines.length; line += 1) {
+      for (const digit of lineRemaining(st, line)) {
+        if (!lines[line].some(cell => st.cands[cell].has(digit))) return { type: 'line', line, digit };
+      }
+    }
+    for (let group = 0; group < cageCells.length; group += 1) {
+      if (!cageHasAlive(st, group)) return { type: 'cage', group };
+    }
+    return null;
+  };
+
+  // Applies the changes of one rule. A change that cannot be satisfied is a contradiction too.
+  const simApplyChanges = (st, changes) => {
+    const placed = [];
+    for (const [cell, allowed] of changes) {
+      if (st.values[cell]) {
+        if (allowed.size === 1 && !allowed.has(st.values[cell])) {
+          return { ok: false, placed, contradiction: { type: 'filled', cell, digit: [...allowed][0] } };
+        }
+        continue;
+      }
+
+      const remaining = [...st.cands[cell]].filter(digit => allowed.has(digit));
+      if (remaining.length === 0) {
+        st.cands[cell] = new Set();
+        return { ok: false, placed, contradiction: { type: 'cell', cell } };
+      }
+
+      if (remaining.length === 1) {
+        st.values[cell] = remaining[0];
+        simUpdateParams(st, cell);
+        placed.push([cell, remaining[0]]);
+      } else {
+        st.cands[cell] = new Set(remaining);
+      }
+    }
+    return { ok: true, placed };
+  };
+
+  const lineOfCells = (indexes) => (indexes.every(index => rowOf(index) === rowOf(indexes[0]))
+    ? rowOf(indexes[0])
+    : SIZE + colOf(indexes[0]));
+
+  // The changes a rule makes on a board. The arguments are the ones in the step.
+  const ruleChanges = (st, rule, args) => {
+    if (rule === 'o' || rule === 'r') {
+      return { changes: [[args[0], new Set([String(args[1])])]] };
+    }
+
+    if (rule === 'c') {
+      const group = REGION_OF[args[0]];
+      const alive = getAlive(st, group);
+      return { changes: alive.length ? getCageChanges(st, group, alive) : [], group, alive };
+    }
+
+    if (rule === 'm') {
+      const digit = String(args[0]);
+      const possible = args.slice(1);
+      const group = REGION_OF[possible[0]];
+      const positions = cageCells[group].map((cell, i) => (possible.includes(cell) ? i : -1)).filter(i => i >= 0);
+      const alive = getAlive(st, group).filter(tuple => positions.some(i => tuple[i] === digit));
+      return { changes: alive.length ? getCageChanges(st, group, alive) : [], group, alive, digit, indexes: possible };
+    }
+
+    if (rule === 'b') {
+      const digit = String(args[0]);
+      const possible = args.slice(1);
+      const line = lineOfCells(possible);
+      const changes = [];
+      lines[line].forEach(cell => {
+        if (!possible.includes(cell) && !st.values[cell] && st.cands[cell].has(digit)) {
+          const rest = new Set(st.cands[cell]);
+          rest.delete(digit);
+          changes.push([cell, rest]);
+        }
+      });
+      return { changes, group: REGION_OF[possible[0]], digit, indexes: possible, line };
+    }
+
+    if (rule === 'n') {
+      const indexes = args;
+      const line = lineOfCells(indexes);
+      const digits = new Set();
+      indexes.forEach(index => st.cands[index].forEach(digit => digits.add(digit)));
+
+      const changes = [];
+      if (digits.size === indexes.length) {
+        lines[line].forEach(cell => {
+          if (indexes.includes(cell) || st.values[cell]) return;
+          if (![...st.cands[cell]].some(digit => digits.has(digit))) return;
+          changes.push([cell, new Set([...st.cands[cell]].filter(digit => !digits.has(digit)))]);
+        });
+      }
+      return { changes, digits, indexes, line };
+    }
+
+    if (rule === 'p') {
+      const indexes = args;
+      const line = lineOfCells(indexes);
+      const unset = lines[line].filter(cell => !st.values[cell]);
+
+      for (const combo of digitCombos(lineRemaining(st, line), indexes.length)) {
+        if (combo.some(digit => !unset.some(cell => st.cands[cell].has(digit)))) continue;
+
+        const matching = unset.filter(cell => combo.some(digit => st.cands[cell].has(digit)));
+        if (matching.length !== indexes.length || !indexes.every(index => matching.includes(index))) continue;
+
+        const changes = [];
+        matching.forEach(cell => {
+          const kept = new Set([...st.cands[cell]].filter(digit => combo.includes(digit)));
+          if (kept.size !== st.cands[cell].size) changes.push([cell, kept]);
+        });
+        if (changes.length) return { changes, digits: new Set(combo), indexes, line };
+      }
+      return { changes: [], digits: new Set(), indexes, line };
+    }
+
+    return { changes: [] };
+  };
+
+  // The line (row or column) in which a digit can only go in one cell
+  const findOnlyPlaceLine = (st, cell, digit) => {
+    for (let line = 0; line < lines.length; line += 1) {
+      if (!lines[line].includes(cell) || !lineRemaining(st, line).includes(digit)) continue;
+      const possible = lines[line].filter(other => !st.values[other] && st.cands[other].has(digit));
+      if (possible.length === 1 && possible[0] === cell) return line;
+    }
+    return -1;
+  };
+
+  const comboSets = (alive) => [...new Set(alive.map(tuple => [...tuple].sort().join(', ')))].sort();
+
+  // What a rule does, in words. `st` is the board before the rule is applied.
+  const describeRule = (st, rule, args, info) => {
+    if (rule === 'o') {
+      return {
+        title: 'Only one digit fits',
+        relevant: [],
+        text: `Every other digit is ruled out for ${cellName(args[0])} by its row, its column and its cage, so it has to be ${args[1]}.`
+      };
+    }
+
+    if (rule === 'r') {
+      const line = findOnlyPlaceLine(st, args[0], String(args[1]));
+      return {
+        title: 'Only one place for the digit',
+        relevant: line >= 0 ? lines[line] : [],
+        text: line >= 0
+          ? `In ${lineName(line)}, the digit ${args[1]} can only go in ${cellName(args[0])}, so it has to go there.`
+          : `The digit ${args[1]} can only go in ${cellName(args[0])} in its row or column, so it has to go there.`
+      };
+    }
+
+    if (rule === 'c') {
+      const clue = clueText(info.group);
+      const sets = comboSets(info.alive || []);
+      return {
+        title: `Cage ${clue}: possible digits`,
+        relevant: cageCells[info.group],
+        text: sets.length > 0 && sets.length <= 5
+          ? `The cage ${clue} can only be filled with ${sets.map(set => `{${set}}`).join(' or ')}. A digit that none of those combinations can put in a cell is ruled out there.`
+          : `Only some digit combinations are left for the cage ${clue}. A digit that none of them can put in a cell is ruled out there.`
+      };
+    }
+
+    if (rule === 'm') {
+      const clue = clueText(info.group);
+      return {
+        title: `Cage ${clue} needs a ${info.digit}`,
+        relevant: cageCells[info.group],
+        text: `In ${lineName(lineOfCells(info.indexes))}, the digit ${info.digit} can only go in ${cellList(info.indexes)}, which all belong to the cage ${clue}. `
+          + `So that cage must have a ${info.digit} in one of them, and every digit combination without a ${info.digit} there is ruled out.`
+      };
+    }
+
+    if (rule === 'b') {
+      const clue = clueText(info.group);
+      return {
+        title: `Cage ${clue} blocks a ${info.digit}`,
+        relevant: cageCells[info.group],
+        text: `The cage ${clue} must have a ${info.digit} in one of ${cellList(info.indexes)}. `
+          + `Those cells share ${lineName(info.line)}, so no other cell in ${lineName(info.line)} can be ${info.digit}.`
+      };
+    }
+
+    if (rule === 'n') {
+      return {
+        title: `Naked ${subsetNames[info.indexes.length] || 'subset'}: digits ${sortedDigits(info.digits)}`,
+        relevant: info.indexes,
+        text: `${cellList(info.indexes)} are in ${lineName(info.line)}, and between them they can only contain the digits ${sortedDigits(info.digits)}. `
+          + `Because ${info.indexes.length} cells share exactly ${info.digits.size} digits, those digits must end up in these cells, `
+          + `so no other cell in ${lineName(info.line)} can contain them.`
+      };
+    }
+
+    if (rule === 'p') {
+      return {
+        title: `Hidden ${subsetNames[info.indexes.length] || 'subset'}: digits ${sortedDigits(info.digits)}`,
+        relevant: info.indexes,
+        text: `In ${lineName(info.line)}, the digits ${sortedDigits(info.digits)} can only go in ${cellList(info.indexes)}; no other cell there can contain them. `
+          + `So these ${info.indexes.length} cells must hold exactly those digits, and any other candidates in them can be removed.`
+      };
+    }
+
+    return { title: rule, relevant: [], text: 'A further deduction is applied.' };
+  };
+
+  const describeContradiction = (found) => {
+    if (found.type === 'line') {
+      return {
+        cells: lines[found.line],
+        text: `Contradiction: in ${lineName(found.line)}, the digit ${found.digit} has no cell left where it can go.`
+      };
+    }
+    if (found.type === 'cage') {
+      return {
+        cells: cageCells[found.group],
+        text: `Contradiction: the cage ${clueText(found.group)} (highlighted) has no digit combination left that fits its clue.`
+      };
+    }
+    if (found.type === 'filled') {
+      return {
+        cells: [found.cell],
+        text: `Contradiction: ${cellName(found.cell)} already holds a different digit, but ${found.digit} is required there.`
+      };
+    }
+    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} has no valid digit left.` };
+  };
+
+  // Applies a rule that narrows down candidates (c, m, b, n, p) to the real board. Returns null for a step that
+  // can't be read, or { placements } with the cells that were reduced to a single digit.
+  const applyAdvancedRule = (step) => {
+    const match = /^([cmbnp])\(([\d,]+)\)$/.exec(step);
+    if (!match) return null;
+
+    const rule = match[1];
+    const args = match[2].split(',').map(Number);
+    if (args.some(arg => !Number.isInteger(arg))) return null;
+
+    const st = makeSimState();
+    const before = cloneCandidateState(st.cands);
+    const info = ruleChanges(st, rule, args);
+    const description = describeRule(st, rule, args, info);
+
+    // What the narrowing looks like on the board, before any digit is placed
+    const after = cloneCandidateState(before);
+    const removed = [];
+    info.changes.forEach(([cell, allowed]) => {
+      if (st.values[cell]) return;
+      after[cell] = new Set([...before[cell]].filter(digit => allowed.has(digit)));
+      before[cell].forEach(digit => { if (!after[cell].has(digit)) removed.push({ index: cell, digit }); });
+    });
+
+    // Apply them the way the solver does, so a cell reduced to one digit is placed.
+    const result = simApplyChanges(st, info.changes);
+    info.changes.forEach(([cell]) => {
+      if (result.placed.some(([placedCell]) => placedCell === cell)) return;
+      before[cell].forEach(digit => {
+        if (!st.cands[cell].has(digit)) hintEliminations.add(`${cell}:${digit}`);
+      });
+    });
+
+    // The next step of this hint has to start from the narrowed-down board.
+    rebuildCandidates();
+
+    if (removed.length > 0) {
+      deepRecords.push({
+        title: description.title,
+        explanation: description.text,
+        relevant: description.relevant,
+        before,
+        after,
+        removed
+      });
+    }
+
+    return { placements: result.placed, description };
+  };
+
+  // ---- Search rule: proof by contradiction ------------------------------------
+  // s(cell,digit,rule,args,rule,args,...): assuming `digit` in `cell` and applying the listed rules
+  // leads to a contradiction, so `cell` can't be `digit`.
+  const parseSearchStep = (step) => {
+    const inner = /^s\((.*)\)$/.exec(step);
+    if (!inner) return null;
+
+    const tokens = inner[1].split(',');
+    const cell = Number(tokens[0]);
+    const digit = tokens[1];
+    if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length || !FULL_DIGITS.includes(digit || 'x')) return null;
+
+    const subSteps = [];
+    tokens.slice(2).forEach(token => {
+      if (/^[a-z]$/.test(token)) subSteps.push({ rule: token, args: [] });
+      else if (subSteps.length) subSteps[subSteps.length - 1].args.push(Number(token));
+    });
+    return { cell, digit, subSteps };
+  };
+
+  const applySearchRule = (step) => {
+    const parsed = parseSearchStep(step);
+    if (!parsed) return null;
+
+    const { cell, digit, subSteps } = parsed;
+    const noChange = { placements: [] };
+    if (cellValue(cells[cell]) || !candidates[cell].has(digit)) return noChange;
+
+    const name = cellName(cell);
+    const title = `Contradiction search: can ${name} be ${digit}?`;
+    const frames = [];
+    const st = makeSimState();
+
+    const snapshot = (label, explanation, extra) => {
+      frames.push({
+        title,
+        label,
+        explanation,
+        relevant: [],
+        contradiction: [],
+        marks: {},
+        assumed: cell,
+        values: [...st.values],
+        cands: cloneCandidateState(st.cands),
+        ...extra
+      });
+    };
+
+    // 1. Assume the digit.
+    const beforeAssume = cloneSim(st);
+    st.values[cell] = digit;
+    simUpdateParams(st, cell);
+    snapshot(
+      'Assume',
+      `Suppose ${name} is ${digit}. Then ${digit} cannot appear anywhere else in its row or column (the struck-through candidates). Let's see what follows from that.`,
+      { relevant: [cell], marks: diffMarks(beforeAssume, st) }
+    );
+
+    // 2. Follow the deductions until something breaks.
+    let found = simFindContradiction(st);
+    for (let k = 0; !found && k < subSteps.length; k += 1) {
+      const { rule, args } = subSteps[k];
+      const before = cloneSim(st);
+      const info = ruleChanges(st, rule, args);
+      const description = describeRule(st, rule, args, info);
+      const result = simApplyChanges(st, info.changes);
+
+      snapshot(
+        `Step ${k + 1}`,
+        `Step ${k + 1}: ${description.text}`,
+        { relevant: description.relevant, marks: diffMarks(before, st) }
+      );
+      found = result.ok ? simFindContradiction(st) : result.contradiction;
+    }
+
+    // 3. Show the contradiction.
+    if (found) {
+      const info = describeContradiction(found);
+      snapshot('Contradiction', `${info.text} So ${name} cannot be ${digit}.`, { contradiction: info.cells });
+    }
+
+    // 4. The digit is removed from the real board.
+    candidates[cell].delete(digit);
+    hintEliminations.add(`${cell}:${digit}`);
+    frames.push({
+      title,
+      label: 'Conclusion',
+      explanation: `Assuming ${digit} in ${name} leads to a contradiction, so ${name} cannot be ${digit}. It is removed from the candidates of that cell.`,
+      relevant: [cell],
+      contradiction: [],
+      marks: { [cell]: { [digit]: 'removed' } },
+      assumed: null,
+      values: null,
+      cands: cloneCandidateState(candidates)
+    });
+
+    deepRecords.push({ title, explanation: '', relevant: [cell], frames, removed: [{ index: cell, digit }] });
+
+    return {
+      placements: candidates[cell].size === 1 ? [[cell, [...candidates[cell]][0]]] : [],
+      removedDigit: digit
+    };
+  };
+
+  // ---- Timer and completion ---------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+
+  // Every row and column has each digit once, and every cage fits its clue.
+  const isSolved = () => {
+    const values = cells.map(cellValue);
+    if (values.some(value => !value)) return false;
+
+    const wanted = [...FULL_DIGITS].join('');
+    if (lines.some(line => line.map(cell => values[cell]).sort().join('') !== wanted)) return false;
+
+    return cageCells.every((members, group) => evaluate(CLUES[group][0], members.map(cell => Number(values[cell]))) === CLUES[group][1]);
+  };
+
+  const submitCompletion = async () => {
+    if (completionSubmitted || !isSolved()) return;
+
+    const solution = cells.map(cell => cellValue(cell)).join('');
+
+    try {
+      const response = await fetch("{{ url_for('kdoku_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        showHintMenu('Puzzle completed!');
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
+
+  // ---- Hint button -------------------------------------------------------------
+  const placeHintDigits = (placements, message, relevant) => {
+    lastHintPlaced = new Set(placements.map(([index]) => index));
+    placements.forEach(([targetIndex, digit]) => {
+      const target = cells[targetIndex];
+      target.classList.remove('hint-wrong', 'hint-target', 'has-notes');
+      noteSets.get(target).clear();
+      target.innerHTML = '';
+      target.textContent = String(digit);
+    });
+    rebuildCandidates();
+    updateConflicts();
+    select(cells[placements[0][0]]);
+    (relevant || []).forEach(index => { if (!lastHintPlaced.has(index)) cells[index].classList.add('hint-relevant'); });
+
+    deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
+    deepRecords = [];
+    showHintMenu(message);
+    if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    submitCompletion();
+  };
+
+  const singletonMessage = (placements, removedDigit) => {
+    if (placements.length === 1) {
+      const [index, digit] = placements[0];
+      return removedDigit
+        ? `Assuming ${removedDigit} in ${cellName(index)} leads to a contradiction, so the only possible digit is ${digit}.`
+        : `With the other digits ruled out, ${cellName(index)} can only be ${digit}.`;
+    }
+    return `These cells each have only one possible digit left: ${placements.map(([index, digit]) => `${cellName(index)} = ${digit}`).join(', ')}.`;
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      rebuildCandidates();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant'));
+
+      const incorrectCells = [];
+      cells.forEach((cell, index) => {
+        const value = cellValue(cell);
+        if (cell.classList.contains('given') || !value) return;
+        if (Number(value) !== data.solution[rowOf(index)][colOf(index)]) {
+          cell.classList.add('hint-wrong');
+          incorrectCells.push(`row ${rowOf(index) + 1}, column ${colOf(index) + 1}`);
+        }
+      });
+
+      if (incorrectCells.length) {
+        showHintMenu(`Incorrect digits: ${incorrectCells.join('; ')}.`);
+        return;
+      }
+
+      deepRecords = [];
+      lastHintPlaced = new Set();
+
+      while (nextStepIndex < data.steps.length) {
+        const step = data.steps[nextStepIndex];
+        nextStepIndex += 1;
+
+        const basicMatch = /^([or])\((\d+),(\d)\)$/.exec(step);
+        if (basicMatch) {
+          const rule = basicMatch[1];
+          const targetIndex = Number(basicMatch[2]);
+          const digit = Number(basicMatch[3]);
+          if (targetIndex < 0 || targetIndex >= cells.length) continue;
+          if (cellValue(cells[targetIndex])) {
+            // This rule placed a digit that is already on the board: anything before it is no longer
+            // part of the explanation for the next hint.
+            deepRecords = [];
+            continue;
+          }
+
+          const description = describeRule(makeSimState(), rule, [targetIndex, digit], {});
+          placeHintDigits([[targetIndex, digit]], description.text, description.relevant);
+          return;
+        }
+
+        if (/^[cmbnps]\(/.test(step)) {
+          const result = step[0] === 's' ? applySearchRule(step) : applyAdvancedRule(step);
+          if (!result || result.placements.length === 0) continue;
+
+          // The solver places every cell that is reduced to one digit in the same step.
+          placeHintDigits(result.placements, singletonMessage(result.placements, result.removedDigit), []);
+          return;
+        }
+      }
+
+      deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Clear --------------------------------------------------------------------------
+  // Wipes every digit and note (after asking) and starts the hints over, since they build on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => !cell.classList.contains('given')
+    && (cell.classList.contains('has-notes') || cell.textContent.trim()));
+
+  const resetBoard = () => {
+    closeInDepth();
+    hintMenu.hidden = true;
+    cells.forEach(cell => {
+      cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'hint-contradiction', 'conflict');
+      if (cell.classList.contains('given')) return;
+      clearCell(cell);
+    });
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    rebuildCandidates();
+    updateConflicts();
+    select(null);
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    // While an in-depth view is open the board shows hint candidates, so ask in that case too.
+    if (!deepInDepthActive && boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+  // Using any other control in the side panel dismisses the popup first.
+  document.querySelector('.side').addEventListener('click', (event) => {
+    if (!event.target.closest('#clear')) closeClearConfirm();
+  }, true);
+
+  document.addEventListener('keydown', (event) => {
+    if (deepInDepthActive || !clearConfirm.hidden) return;
+
+    if (/^[1-9]$/.test(event.key)) {
+      put(event.key);
+    } else if (event.key === 'Backspace' || event.key === 'Delete') {
+      put('');
+    }
+  });
+
+  // ---- Cage colors ---------------------------------------------------------
+  // Use neighboring cages as the adjacency graph so touching cages get different tints.
+  const CAGE_HUES = [0, 28, 52, 120, 168, 205, 262, 315];
+
+  const shuffle = (list) => {
+    const result = [...list];
+    for (let i = result.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+
+  const cageAdjacency = cageCells.map(() => new Set());
+  cells.forEach((_, index) => {
+    const row = rowOf(index);
+    const col = colOf(index);
+    for (let dr = -1; dr <= 1; dr += 1) {
+      for (let dc = -1; dc <= 1; dc += 1) {
+        if (dr === 0 && dc === 0) continue;
+        const otherRow = row + dr;
+        const otherCol = col + dc;
+        if (otherRow < 0 || otherRow >= SIZE || otherCol < 0 || otherCol >= SIZE) continue;
+        const otherIndex = otherRow * SIZE + otherCol;
+        const cage = REGION_OF[index];
+        const otherCage = REGION_OF[otherIndex];
+        if (cage !== otherCage) {
+          cageAdjacency[cage].add(otherCage);
+          cageAdjacency[otherCage].add(cage);
+        }
+      }
+    }
+  });
+
+  const cageColors = new Array(cageCells.length).fill(-1);
+  const cageOrder = cageCells.map((_, cage) => cage).sort((a, b) => cageAdjacency[b].size - cageAdjacency[a].size);
+  const assignCageColors = (position) => {
+    if (position === cageOrder.length) return true;
+    const cage = cageOrder[position];
+    const used = new Set([...cageAdjacency[cage]].map(other => cageColors[other]).filter(color => color >= 0));
+    for (const color of shuffle(Array.from({ length: CAGE_HUES.length }, (_, i) => i))) {
+      if (used.has(color)) continue;
+      cageColors[cage] = color;
+      if (assignCageColors(position + 1)) return true;
+      cageColors[cage] = -1;
+    }
+    return false;
+  };
+
+  if (!assignCageColors(0)) {
+    cageCells.forEach((_, cage) => { cageColors[cage] = cage % CAGE_HUES.length; });
+  }
+
+  const palette = shuffle(CAGE_HUES);
+  cells.forEach((cell, index) => {
+    cell.style.setProperty('--region-tint', `hsla(${palette[cageColors[REGION_OF[index]]]}, 70%, 55%, 0.28)`);
+  });
+</script>
+{% endblock %}

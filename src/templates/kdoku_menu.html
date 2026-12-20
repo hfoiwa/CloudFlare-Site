@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}K-doku{% endblock %}
+{% block content %}
+{# Minimal placeholder: copy the markup/classes from sudoku_menu.html to match the rest of the site. #}
+<section class="menu">
+  <h1>K-doku</h1>
+  <p>Fill every row and column with each digit once. The number in the corner of a cage is the result you get when you combine its digits with the given operation: add, subtract, multiply or divide.</p>
+  <div class="actions">
+    {% for mode in modes %}
+      <a class="btn btn-ghost" href="{{ url_for('kdoku_randseed', mode=mode) }}">{{ mode | capitalize }}</a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}
