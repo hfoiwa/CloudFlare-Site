@@ -34,6 +34,9 @@ class GameType(Enum):
     KDOKU_EASY = 9
     KDOKU_MEDIUM = 10
     KDOKU_HARD = 11
+    QUEENS_EASY = 12
+    QUEENS_MEDIUM = 13
+    QUEENS_HARD = 14
 
 
 
@@ -48,7 +51,10 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.TENTSANDTREES_HARD : 50,
                         GameType.KDOKU_EASY : 43,
                         GameType.KDOKU_MEDIUM : 57,
-                        GameType.KDOKU_HARD : 32}
+                        GameType.KDOKU_HARD : 32,
+                        GameType.QUEENS_EASY : 48,
+                        GameType.QUEENS_MEDIUM : 48,
+                        GameType.QUEENS_HARD : 50}
 
 
 def get_db():
@@ -198,6 +204,19 @@ def sudoku_menu():
 
 @app.get("/game/sudoku/<mode>")
 def sudoku_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "SUDOKU",
+            ("easy", "medium", "hard"),
+            lambda line: len(line.split()) >= 2
+            and len(line.split()[0]) == 81
+            and len(line.split()[1]) == 81,
+        )
+        if daily is None:
+            return redirect("/game/sudoku")
+        daily_mode, daily_seed = daily
+        return redirect(f"/game/sudoku/{daily_mode}/{daily_seed}")
+
     seed = -1
 
     if mode == "easy":
@@ -372,6 +391,29 @@ def fetch_asset_lines(filename):
     return body.splitlines()
 
 
+def choose_daily_puzzle(game, modes, is_valid):
+    """Choose a stable difficulty and seed for the current UTC date."""
+    candidates = {}
+    for mode in modes:
+        lines = fetch_asset_lines(f"{game}_{mode.upper()}.txt")
+        valid_seeds = [index for index, line in enumerate(lines) if is_valid(line)]
+        if valid_seeds:
+            candidates[mode] = valid_seeds
+
+    if not candidates:
+        return None
+
+    daily_date = datetime.now(timezone.utc).date().isoformat()
+    available_modes = sorted(candidates)
+    mode_key = hashlib.sha256(f"daily:{game}:{daily_date}:difficulty".encode()).digest()
+    mode_index = int.from_bytes(mode_key[:8], "big") % len(available_modes)
+    mode = available_modes[mode_index]
+
+    seed_key = hashlib.sha256(f"daily:{game}:{daily_date}:seed".encode()).digest()
+    seed_index = int.from_bytes(seed_key[:8], "big") % len(candidates[mode])
+    return mode, candidates[mode][seed_index]
+
+
 def parse_suguru_line(line):
     tokens = line.split()
     if len(tokens) < 2 or not tokens[0].isdigit() or not tokens[1].isdigit():
@@ -427,6 +469,15 @@ def suguru_menu():
 
 @app.get("/game/suguru/<mode>")
 def suguru_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "SUGURU", SUGURU_MODES, lambda line: parse_suguru_line(line) is not None
+        )
+        if daily is None:
+            return redirect("/game/suguru")
+        daily_mode, daily_seed = daily
+        return redirect(f"/game/suguru/{daily_mode}/{daily_seed}")
+
     if mode not in SUGURU_MODES:
         return redirect("/game/suguru")
 
@@ -692,6 +743,17 @@ def tentsandtrees_menu():
 
 @app.get("/game/tentsandtrees/<mode>")
 def tentsandtrees_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "TENTSANDTREES",
+            TENTSANDTREES_MODES,
+            lambda line: parse_tentsandtrees_line(line) is not None,
+        )
+        if daily is None:
+            return redirect("/game/tentsandtrees")
+        daily_mode, daily_seed = daily
+        return redirect(f"/game/tentsandtrees/{daily_mode}/{daily_seed}")
+
     if mode not in TENTSANDTREES_MODES:
         return redirect("/game/tentsandtrees")
 
@@ -984,6 +1046,15 @@ def kdoku_menu():
 
 @app.get("/game/kdoku/<mode>")
 def kdoku_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "KDOKU", KDOKU_MODES, lambda line: parse_kdoku_line(line) is not None
+        )
+        if daily is None:
+            return redirect("/game/kdoku")
+        daily_mode, daily_seed = daily
+        return redirect(f"/game/kdoku/{daily_mode}/{daily_seed}")
+
     if mode not in KDOKU_MODES:
         return redirect("/game/kdoku")
 

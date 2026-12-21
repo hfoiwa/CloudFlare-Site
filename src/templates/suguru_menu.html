@@ -14,7 +14,7 @@
     <p>{{ today or 'Today' }}'s puzzle is the same for every player.
       {% if daily_completed %}You've finished it. Come back tomorrow.{% endif %}</p>
   </div>
-  <a class="btn" href="{{ url_for('suguru_randseed', mode='easy') }}">
+  <a class="btn" href="{{ url_for('suguru_randseed', mode='daily') }}">
     {% if daily_completed %}Replay daily{% else %}Play daily{% endif %}
   </a>
 </section>

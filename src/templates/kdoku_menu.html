@@ -1,13 +1,35 @@
 {% extends "base.html" %}
-{% block title %}K-doku{% endblock %}
+{% block title %}K-doku · puzzl.online{% endblock %}
 {% block content %}
-{# Minimal placeholder: copy the markup/classes from sudoku_menu.html to match the rest of the site. #}
-<section class="menu">
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{ url_for('index') }}">Games</a> / K-doku</nav>
+
+<section class="intro">
   <h1>K-doku</h1>
-  <p>Fill every row and column with each digit once. The number in the corner of a cage is the result you get when you combine its digits with the given operation: add, subtract, multiply or divide.</p>
-  <div class="actions">
-    {% for mode in modes %}
-      <a class="btn btn-ghost" href="{{ url_for('kdoku_randseed', mode=mode) }}">{{ mode | capitalize }}</a>
+  <p class="lead">Fill every row and column with each digit once. The number in the corner of a cage is the result you get when you combine its digits with the given operation: add, subtract, multiply or divide.</p>
+</section>
+
+<section class="daily">
+  <div>
+    <h2>Daily challenge</h2>
+    <p>{{ today or 'Today' }}'s puzzle is the same for every player.
+      {% if daily_completed %}You've finished it. Come back tomorrow.{% endif %}</p>
+  </div>
+  <a class="btn" href="{{ url_for('kdoku_randseed', mode='daily') }}">
+    {% if daily_completed %}Replay daily{% else %}Play daily{% endif %}
+  </a>
+</section>
+
+<section aria-labelledby="levels">
+  <h2 id="levels" class="section-title">Or choose a difficulty</h2>
+  <div class="level-list">
+    {% for key, label, blurb in [
+      ('easy', 'Easy', 'Small grid. Fewer techniques required.'),
+      ('medium', 'Medium', 'Medium grid. May require intermediate or advanced techniques.'),
+      ('hard', 'Hard', 'Large grid. Requires advanced techniques.')] %}
+    <a class="level" href="{{ url_for('kdoku_randseed', mode=key) }}">
+      <span class="level-name">{{ label }}</span>
+      <span class="level-blurb">{{ blurb }}</span>
+    </a>
     {% endfor %}
   </div>
 </section>
