@@ -136,7 +136,7 @@
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
     </div>
 
-    <div class="numpad" role="group" aria-label="Number pad">
+    <div class="numpad" role="group" aria-label="Number pad" style="--key-count: {{ max_digit }};">
       {% for n in range(1, max_digit + 1) %}<button type="button" class="key" data-num="{{ n }}">{{ n }}</button>{% endfor %}
     </div>
 

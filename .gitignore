@@ -1,7 +1,9 @@
 .env
 .dev.vars
 .wrangler
-main.py
+sudokumain.py
+sugurusolver.py
+tentsandtreessolver.py
 migrations/*
 pylock.toml
 python_modules/*
