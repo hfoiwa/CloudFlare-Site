@@ -196,6 +196,7 @@
   const LINE_COUNTS = [...ROW_COUNTS, ...COL_COUNTS];
 
   const cells = Array.from(document.querySelectorAll('.cell'));
+  const boardState = window.puzzlBoardState.forPuzzle('tentsandtrees', {{ mode | tojson }}, {{ seed | tojson }});
   const countEls = [];
   document.querySelectorAll('.tt-count').forEach(el => { countEls[Number(el.dataset.line)] = el; });
 
@@ -290,6 +291,30 @@
       countEls[line].classList.toggle('over', placed > count);
     });
   };
+
+  const saveBoardState = () => {
+    boardState.save(cells.map((cell, index) => {
+      if (TREE[index]) return null;
+      if (cell.classList.contains('tent')) return 'tent';
+      if (cell.classList.contains('grass')) return 'grass';
+      return '';
+    }));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((state, index) => {
+      if (TREE[index]) return;
+      cells[index].classList.remove('tent', 'grass');
+      if (state === 'tent' || state === 'grass') cells[index].classList.add(state);
+    });
+    updateConflicts();
+    updateCounts();
+  };
+
+  restoreBoardState();
 
   // ---- Solver (mirrors the rules in tentsandtreessolver.py) -----------------------
   const placeTent = (grid, cell) => {
@@ -587,6 +612,7 @@
 
       if (result.success) {
         completionSubmitted = true;
+        window.puzzlDaily.complete("tentsandtrees", "{{ daily_date }}");
         showHintMenu('Puzzle completed!');
       }
     } catch (error) {
@@ -597,6 +623,7 @@
   const refresh = () => {
     updateConflicts();
     updateCounts();
+    saveBoardState();
     submitCompletion();
   };
 
@@ -955,6 +982,7 @@
 
     updateConflicts();
     updateCounts();
+    saveBoardState();
     (relevant || []).forEach(index => { if (!placements.includes(index)) cells[index].classList.add('hint-relevant'); });
     placements.forEach(index => cells[index].classList.add('hint-target'));
 
@@ -1095,6 +1123,7 @@
     lastHintPlaced = new Set();
     hintMenu.hidden = true;
     updateCounts();
+    boardState.clear();
   };
 
   const closeClearConfirm = () => { clearConfirm.hidden = true; };

@@ -192,6 +192,7 @@
   const FULL_DIGITS = '123456789'.slice(0, SIZE);
 
   const cells = Array.from(document.querySelectorAll('.cell'));
+  const boardState = window.puzzlBoardState.forPuzzle('kdoku', {{ mode | tojson }}, {{ seed | tojson }});
   let active = null;
   let elapsedSeconds = 0;
   let completionSubmitted = false;
@@ -416,6 +417,49 @@
     });
   };
 
+  const saveBoardState = () => {
+    boardState.save(cells.map((cell, index) => {
+      if (cell.classList.contains('given')) return null;
+      return {
+        value: cellValue(cell),
+        notes: [...noteSets.get(cell)].sort((a, b) => a - b)
+      };
+    }));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((entry, index) => {
+      const cell = cells[index];
+      if (cell.classList.contains('given') || !entry || typeof entry !== 'object') return;
+
+      const value = typeof entry.value === 'string'
+        && /^[1-9]$/.test(entry.value)
+        && Number(entry.value) <= SIZE
+        ? entry.value
+        : '';
+      const maxNote = cageCells[REGION_OF[index]].length;
+      noteSets.get(cell).clear();
+      if (!value && Array.isArray(entry.notes)) {
+        entry.notes.forEach(digit => {
+          if (Number.isInteger(digit) && digit >= 1 && digit <= maxNote) {
+            noteSets.get(cell).add(digit);
+          }
+        });
+      }
+      cell.classList.remove('has-notes');
+      cell.innerHTML = '';
+      cell.textContent = value;
+      if (!value) renderNotes(cell);
+    });
+    rebuildCandidates();
+    updateConflicts();
+  };
+
+  restoreBoardState();
+
   // ---- Selection and input --------------------------------------------------
   const select = (el) => {
     if (deepInDepthActive) return;
@@ -443,6 +487,7 @@
         clearCell(active);
         rebuildCandidates();
         updateConflicts();
+        saveBoardState();
         select(active);
         return;
       }
@@ -466,8 +511,11 @@
         active.textContent = v;
         rebuildCandidates();
         updateConflicts();
+        saveBoardState();
         submitCompletion();
       }
+
+      if (notesEnabled) saveBoardState();
 
       select(active);
     }
@@ -488,6 +536,7 @@
       clearCell(active);
       rebuildCandidates();
       updateConflicts();
+      saveBoardState();
       select(active);
     }
   });
@@ -1226,6 +1275,7 @@
 
       if (result.success) {
         completionSubmitted = true;
+        window.puzzlDaily.complete("kdoku", "{{ daily_date }}");
         showHintMenu('Puzzle completed!');
       }
     } catch (error) {
@@ -1246,6 +1296,7 @@
     rebuildCandidates();
     updateConflicts();
     select(cells[placements[0][0]]);
+    saveBoardState();
     (relevant || []).forEach(index => { if (!lastHintPlaced.has(index)) cells[index].classList.add('hint-relevant'); });
 
     deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
@@ -1360,6 +1411,7 @@
     rebuildCandidates();
     updateConflicts();
     select(null);
+    boardState.clear();
   };
 
   const closeClearConfirm = () => { clearConfirm.hidden = true; };

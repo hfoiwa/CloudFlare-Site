@@ -139,6 +139,7 @@
 
   // A cell showing notes has digit text inside it, so textContent is NOT a placed value there.
   const cellValue = (cell) => (cell.classList.contains('has-notes') ? '' : cell.textContent.trim());
+  const boardState = window.puzzlBoardState.forPuzzle('sudoku', {{ mode | tojson }}, {{ seed | tojson }});
 
   const rowCells = (index) => {
     const row = Math.floor(index / 9);
@@ -226,6 +227,42 @@
     });
   };
 
+  const saveBoardState = () => {
+    boardState.save(cells.map((cell, index) => {
+      if (cell.classList.contains('given')) return null;
+      return {
+        value: cellValue(cell),
+        notes: [...noteSets.get(cell)].sort((a, b) => a - b)
+      };
+    }));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((entry, index) => {
+      const cell = cells[index];
+      if (cell.classList.contains('given') || !entry || typeof entry !== 'object') return;
+
+      const value = typeof entry.value === 'string' && /^[1-9]$/.test(entry.value) ? entry.value : '';
+      noteSets.get(cell).clear();
+      if (!value && Array.isArray(entry.notes)) {
+        entry.notes.forEach(digit => {
+          if (Number.isInteger(digit) && digit >= 1 && digit <= 9) noteSets.get(cell).add(digit);
+        });
+      }
+      cell.classList.remove('has-notes');
+      cell.innerHTML = '';
+      cell.textContent = value;
+      if (!value) renderNotes(cell);
+    });
+    rebuildCandidates();
+    updateConflicts();
+  };
+
+  restoreBoardState();
+
   const select = (el) => {
     if (deepInDepthActive) return;
 
@@ -250,6 +287,7 @@
         active.innerHTML = '';
         active.textContent = '';
         updateConflicts();
+        saveBoardState();
         select(active);
         return;
       }
@@ -273,8 +311,11 @@
         active.textContent = v;
         rebuildCandidates();
         updateConflicts();
+        saveBoardState();
         submitCompletion();
       }
+
+      if (notesEnabled) saveBoardState();
 
       select(active);
     }
@@ -298,6 +339,7 @@
       active.textContent = '';
       rebuildCandidates();
       updateConflicts();
+      saveBoardState();
       select(active);
     }
   });
@@ -770,6 +812,7 @@
 
       if (result.success) {
         completionSubmitted = true;
+        window.puzzlDaily.complete("sudoku", "{{ daily_date }}");
         showHintMenu('Puzzle completed!');
       }
     } catch (error) {
@@ -812,6 +855,7 @@
         target.textContent = String(digit);
         rebuildCandidates();
         updateConflicts();
+        saveBoardState();
         select(target);
 
         deepDisplayRecords = deepRecords.filter(record => record.removed.length > 0);
@@ -900,6 +944,7 @@
     rebuildCandidates();
     updateConflicts();
     select(null);
+    boardState.clear();
   };
 
   const closeClearConfirm = () => { clearConfirm.hidden = true; };

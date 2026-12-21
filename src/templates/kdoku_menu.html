@@ -8,14 +8,13 @@
   <p class="lead">Fill every row and column with each digit once. The number in the corner of a cage is the result you get when you combine its digits with the given operation: add, subtract, multiply or divide.</p>
 </section>
 
-<section class="daily">
+<section class="daily" data-daily-game="kdoku">
   <div>
     <h2>Daily challenge</h2>
-    <p>{{ today or 'Today' }}'s puzzle is the same for every player.
-      {% if daily_completed %}You've finished it. Come back tomorrow.{% endif %}</p>
+    <p data-daily-message>Today's puzzle is the same for every player.</p>
   </div>
-  <a class="btn" href="{{ url_for('kdoku_randseed', mode='daily') }}">
-    {% if daily_completed %}Replay daily{% else %}Play daily{% endif %}
+  <a class="btn" data-daily-button href="{{ url_for('kdoku_randseed', mode='daily') }}">
+    Play daily
   </a>
 </section>
 

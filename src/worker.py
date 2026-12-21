@@ -214,8 +214,8 @@ def sudoku_randseed(mode=""):
         )
         if daily is None:
             return redirect("/game/sudoku")
-        daily_mode, daily_seed = daily
-        return redirect(f"/game/sudoku/{daily_mode}/{daily_seed}")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/sudoku/{daily_mode}/{daily_seed}?daily={daily_date}")
 
     seed = -1
 
@@ -314,6 +314,7 @@ def sudoku_ingame(mode="", seed=""):
     page_data = {
         "mode" : mode,
         "seed" : seed,
+        "daily_date": request.args.get("daily", ""),
         "label" : mode.capitalize(),
         "board" : board,
         "puzzle_id" : intseed
@@ -411,7 +412,7 @@ def choose_daily_puzzle(game, modes, is_valid):
 
     seed_key = hashlib.sha256(f"daily:{game}:{daily_date}:seed".encode()).digest()
     seed_index = int.from_bytes(seed_key[:8], "big") % len(candidates[mode])
-    return mode, candidates[mode][seed_index]
+    return mode, candidates[mode][seed_index], daily_date
 
 
 def parse_suguru_line(line):
@@ -475,8 +476,8 @@ def suguru_randseed(mode=""):
         )
         if daily is None:
             return redirect("/game/suguru")
-        daily_mode, daily_seed = daily
-        return redirect(f"/game/suguru/{daily_mode}/{daily_seed}")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/suguru/{daily_mode}/{daily_seed}?daily={daily_date}")
 
     if mode not in SUGURU_MODES:
         return redirect("/game/suguru")
@@ -554,6 +555,7 @@ def suguru_ingame(mode="", seed=""):
     page_data = {
         "mode": mode,
         "seed": seed,
+        "daily_date": request.args.get("daily", ""),
         "label": mode.capitalize(),
         "rows": rows,
         "cols": cols,
@@ -751,8 +753,8 @@ def tentsandtrees_randseed(mode=""):
         )
         if daily is None:
             return redirect("/game/tentsandtrees")
-        daily_mode, daily_seed = daily
-        return redirect(f"/game/tentsandtrees/{daily_mode}/{daily_seed}")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/tentsandtrees/{daily_mode}/{daily_seed}?daily={daily_date}")
 
     if mode not in TENTSANDTREES_MODES:
         return redirect("/game/tentsandtrees")
@@ -827,6 +829,7 @@ def tentsandtrees_ingame(mode="", seed=""):
     page_data = {
         "mode": mode,
         "seed": seed,
+        "daily_date": request.args.get("daily", ""),
         "label": mode.capitalize(),
         "rows": rows,
         "cols": cols,
@@ -1052,8 +1055,8 @@ def kdoku_randseed(mode=""):
         )
         if daily is None:
             return redirect("/game/kdoku")
-        daily_mode, daily_seed = daily
-        return redirect(f"/game/kdoku/{daily_mode}/{daily_seed}")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/kdoku/{daily_mode}/{daily_seed}?daily={daily_date}")
 
     if mode not in KDOKU_MODES:
         return redirect("/game/kdoku")
@@ -1129,6 +1132,7 @@ def kdoku_ingame(mode="", seed=""):
     page_data = {
         "mode": mode,
         "seed": seed,
+        "daily_date": request.args.get("daily", ""),
         "label": mode.capitalize(),
         "size": size,
         "board": [givens[r * size:(r + 1) * size] for r in range(size)],

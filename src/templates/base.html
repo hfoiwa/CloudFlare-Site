@@ -44,6 +44,28 @@
       if (media.addEventListener) media.addEventListener("change", onSystemThemeChange);
       else if (media.addListener) media.addListener(onSystemThemeChange);
     })();
+
+    window.puzzlBoardState = {
+      forPuzzle(game, mode, seed) {
+        const key = `puzzl-board:${game}:${mode}:${seed}`;
+        return {
+          load() {
+            try {
+              const saved = localStorage.getItem(key);
+              return saved ? JSON.parse(saved) : null;
+            } catch (_) {
+              return null;
+            }
+          },
+          save(state) {
+            try { localStorage.setItem(key, JSON.stringify(state)); } catch (_) {}
+          },
+          clear() {
+            try { localStorage.removeItem(key); } catch (_) {}
+          }
+        };
+      }
+    };
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -100,6 +122,47 @@
   <footer class="site-footer"><p>&copy; 2026 puzzl.online. All rights reserved.</p></footer>
 
   <script>
+    (function () {
+      const dailyKey = (game, date) => `puzzl-daily-completed:${game}:${date}`;
+      const isDailyComplete = (game, date) => {
+        try { return localStorage.getItem(dailyKey(game, date)) === "1"; }
+        catch (_) { return false; }
+      };
+
+      const refreshDailyCard = (card) => {
+        const game = card.dataset.dailyGame;
+        const date = new Date().toISOString().slice(0, 10);
+        const completed = isDailyComplete(game, date);
+        const message = card.querySelector("[data-daily-message]");
+        const button = card.querySelector("[data-daily-button]");
+        if (message) {
+          message.textContent = completed
+            ? "You've finished today's puzzle. Come back tomorrow."
+            : "Today's puzzle is the same for every player.";
+        }
+        if (button) button.textContent = completed ? "View daily" : "Play daily";
+      };
+
+      const refreshDailyCards = () => {
+        document.querySelectorAll("[data-daily-game]").forEach(refreshDailyCard);
+      };
+      refreshDailyCards();
+      window.addEventListener("focus", refreshDailyCards);
+      window.addEventListener("storage", (event) => {
+        if (event.key && event.key.startsWith("puzzl-daily-completed:")) {
+          refreshDailyCards();
+        }
+      });
+
+      window.puzzlDaily = {
+        complete(game, date) {
+          if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(date)) return;
+          try { localStorage.setItem(dailyKey(game, date), "1"); } catch (_) {}
+        }
+      };
+
+    })();
+
     (function () {
       const picker = document.querySelector(".theme-picker");
       if (!picker) return;
