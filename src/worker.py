@@ -58,9 +58,9 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.QUEENS_EASY : 48,
                         GameType.QUEENS_MEDIUM : 48,
                         GameType.QUEENS_HARD : 50,
-                        GameType.NONOGRAM_EASY : 76,
-                        GameType.NONOGRAM_MEDIUM : 7,
-                        GameType.NONOGRAM_HARD : 7}
+                        GameType.NONOGRAM_EASY : 90,
+                        GameType.NONOGRAM_MEDIUM : 51,
+                        GameType.NONOGRAM_HARD : 1}
 
 
 def get_db():
