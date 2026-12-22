@@ -7,6 +7,15 @@
 </section>
 
 <style>
+  /* Nonogram card preview: a 5x5 sample with filled cells */
+  .preview-nonogram {
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+  }
+  .preview-nonogram span.pv-filled {
+    background: var(--ink);
+  }
+
   /* Suguru card preview: a 3x3 snippet with thick region borders */
   .preview-suguru {
     display: grid;
@@ -47,13 +56,43 @@
   }
   .preview-kdoku span.reg-r { border-right: 3px solid currentColor; }
   .preview-kdoku span.reg-b { border-bottom: 3px solid currentColor; }
+
+  /* Queens card preview: a 4x4 board with four colored regions and a queen in each row */
+  .preview-queens {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .preview-queens span { position: relative; }
+  .preview-queens .qa { background: hsla(0, 75%, 55%, 0.42); }
+  .preview-queens .qb { background: hsla(215, 75%, 55%, 0.42); }
+  .preview-queens .qc { background: hsla(128, 75%, 55%, 0.42); }
+  .preview-queens .qd { background: hsla(52, 75%, 55%, 0.42); }
+  .preview-queens .qq::before {
+    content: '';
+    position: absolute;
+    inset: 15%;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2.5 7.5l4.2 4.3L12 4l5.3 7.8 4.2-4.3-1.9 11H4.4z'/%3E%3Crect x='4.4' y='20' width='15.2' height='2.2' rx='0.6'/%3E%3Ccircle cx='2.5' cy='6' r='1.6'/%3E%3Ccircle cx='12' cy='3' r='1.6'/%3E%3Ccircle cx='21.5' cy='6' r='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2.5 7.5l4.2 4.3L12 4l5.3 7.8 4.2-4.3-1.9 11H4.4z'/%3E%3Crect x='4.4' y='20' width='15.2' height='2.2' rx='0.6'/%3E%3Ccircle cx='2.5' cy='6' r='1.6'/%3E%3Ccircle cx='12' cy='3' r='1.6'/%3E%3Ccircle cx='21.5' cy='6' r='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
 </style>
 
 {% set games = [
   {'name': 'Sudoku', 'description': 'Fill every row, column and box with 1 to 9.', 'endpoint': 'sudoku_menu', 'preview': 'sudoku'},
   {'name': 'Suguru', 'description': "Fill each region of size N with 1 to N. Touching cells can't match.", 'endpoint': 'suguru_menu', 'preview': 'suguru'},
   {'name': 'Tents & Trees', 'description': "Give every tree its own tent. Tents can't touch, and the numbers count each row and column.", 'endpoint': 'tentsandtrees_menu', 'preview': 'tentsandtrees'},
-  {'name': 'K-doku', 'description': "Fill every row and column with each digit once. Each cage's clue is the result of its digits.", 'endpoint': 'kdoku_menu', 'preview': 'kdoku'}
+  {'name': 'K-doku', 'description': "Fill every row and column with each digit once. Each cage's clue is the result of its digits.", 'endpoint': 'kdoku_menu', 'preview': 'kdoku'},
+  {'name': 'Nonogram', 'description': 'Use the row and column clues to reveal the hidden picture.', 'endpoint': 'nonogram_menu', 'preview': 'nonogram'},
+  {'name': 'Queens', 'description': "Place one queen in every row, column and colored region. Queens can't touch.", 'endpoint': 'queens_menu', 'preview': 'queens'}
+] %}
+
+{# true = filled cell, false = empty cell #}
+{% set nonogram_preview = [
+  (false, true, true, true, false),
+  (true, false, true, false, true),
+  (true, false, true, false, true),
+  (false, true, true, true, false),
+  (true, true, false, true, true)
 ] %}
 
 {# 't' = tree, 'x' = tent, '' = empty #}
@@ -73,6 +112,9 @@
   ('', false, false), (1, false, false), ('', false, false)
 ] %}
 
+{# region and queen of each cell of the Queens preview: the letter is the region, a trailing q marks a queen #}
+{% set queens_preview = ['a', 'aq', 'b', 'b', 'a', 'd', 'b', 'bq', 'dq', 'd', 'c', 'c', 'd', 'c', 'cq', 'c'] %}
+
 <section class="game-grid" aria-label="Games">
   {% for game in games %}
   <a class="game-card" href="{{ url_for(game.endpoint) }}">
@@ -85,6 +127,12 @@
         {% for clue, digit, right, bottom in kdoku_preview %}<span{% if right or bottom %} class="{% if right %}reg-r{% endif %}{% if right and bottom %} {% endif %}{% if bottom %}reg-b{% endif %}"{% endif %}>{% if clue %}<small>{{ clue }}</small>{% endif %}{{ digit }}</span>{% endfor %}
       {% elif game.preview == 'tentsandtrees' %}
         {% for cell in tents_preview %}<span{% if cell == 't' %} class="pv-tree"{% elif cell == 'x' %} class="pv-tent"{% endif %}></span>{% endfor %}
+      {% elif game.preview == 'nonogram' %}
+        {% for row in nonogram_preview %}
+          {% for filled in row %}<span{% if filled %} class="pv-filled"{% endif %}></span>{% endfor %}
+        {% endfor %}
+      {% elif game.preview == 'queens' %}
+        {% for cell in queens_preview %}<span class="q{{ cell[0] }}{% if cell | length > 1 %} qq{% endif %}"></span>{% endfor %}
       {% endif %}
     </div>
     <h2>{{ game.name }}</h2>

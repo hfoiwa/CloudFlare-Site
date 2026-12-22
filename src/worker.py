@@ -37,6 +37,9 @@ class GameType(Enum):
     QUEENS_EASY = 12
     QUEENS_MEDIUM = 13
     QUEENS_HARD = 14
+    NONOGRAM_EASY = 15
+    NONOGRAM_MEDIUM = 16
+    NONOGRAM_HARD = 17
 
 
 
@@ -54,7 +57,10 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.KDOKU_HARD : 32,
                         GameType.QUEENS_EASY : 48,
                         GameType.QUEENS_MEDIUM : 48,
-                        GameType.QUEENS_HARD : 50}
+                        GameType.QUEENS_HARD : 50,
+                        GameType.NONOGRAM_EASY : 76,
+                        GameType.NONOGRAM_MEDIUM : 7,
+                        GameType.NONOGRAM_HARD : 7}
 
 
 def get_db():
@@ -1179,11 +1185,502 @@ def kdoku_hint(mode="", seed=""):
     return {"success": True, "solution": board, "steps": puzzle["steps"]}
 
 
+# ---------------------------------------------------------------------------
+# Nonogram
+#
+# Puzzle files (assets/NONOGRAM_<MODE>.txt) hold one puzzle per line, space separated:
+#   rows cols <clue of each column, left to right> <clue of each row, top to bottom>
+#   <rows*cols solution: 1 = filled, 0 = empty> <steps...>
+# A clue is the lengths of the blocks of filled cells in the line, separated by commas (3,1,2),
+# or 0 for a line without any. Cells are stored row by row. The solution may also be written
+# as one longer string of digits. A line is what the nonogram solver prints with --start --steps.
+# ---------------------------------------------------------------------------
+
+NONOGRAM_MODES = ("easy", "medium", "hard")
+
+
+def parse_nonogram_clue(token):
+    parts = token.split(",")
+    if not all(part.isdigit() for part in parts):
+        return None
+
+    blocks = [int(part) for part in parts]
+    if blocks == [0]:
+        return []
+    if 0 in blocks:
+        return None
+    return blocks
+
+
+def nonogram_line_clue(values):
+    """The clue of a line of 0s and 1s."""
+    blocks = []
+    run = 0
+    for value in values:
+        if value == 1:
+            run += 1
+        elif run:
+            blocks.append(run)
+            run = 0
+    if run:
+        blocks.append(run)
+    return blocks
+
+
+def parse_nonogram_line(line):
+    tokens = line.split()
+    if len(tokens) < 2 or not tokens[0].isdigit() or not tokens[1].isdigit():
+        return None
+
+    rows = int(tokens[0])
+    cols = int(tokens[1])
+    total = rows * cols
+    if rows <= 0 or cols <= 0:
+        return None
+
+    pos = 2
+    clue_tokens = tokens[pos:pos + cols + rows]
+    pos += cols + rows
+    if len(clue_tokens) != cols + rows:
+        return None
+
+    clues = []
+    for token in clue_tokens:
+        clue = parse_nonogram_clue(token)
+        if clue is None:
+            return None
+        clues.append(clue)
+    col_clues = clues[:cols]
+    row_clues = clues[cols:]
+
+    solution = ""
+    while pos < len(tokens) and len(solution) < total:
+        solution += tokens[pos]
+        pos += 1
+    if len(solution) != total or any(ch not in "01" for ch in solution):
+        return None
+
+    # The solution has to match the clues, or the puzzle would never be solvable
+    cells = [int(ch) for ch in solution]
+    for r in range(rows):
+        if nonogram_line_clue(cells[r * cols:(r + 1) * cols]) != row_clues[r]:
+            return None
+    for c in range(cols):
+        if nonogram_line_clue(cells[c::cols]) != col_clues[c]:
+            return None
+
+    return {
+        "rows": rows,
+        "cols": cols,
+        "row_clues": row_clues,
+        "col_clues": col_clues,
+        "solution": solution,
+        "steps": tokens[pos:],
+    }
+
+
+def verify_nonogram_solution(puzzle, submitted):
+    """A submitted board is solved if every row and column has the blocks of its clue."""
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if submitted == puzzle["solution"]:
+        return True
+    if len(submitted) != rows * cols or any(ch not in "01" for ch in submitted):
+        return False
+
+    cells = [int(ch) for ch in submitted]
+    for r in range(rows):
+        if nonogram_line_clue(cells[r * cols:(r + 1) * cols]) != puzzle["row_clues"][r]:
+            return False
+    for c in range(cols):
+        if nonogram_line_clue(cells[c::cols]) != puzzle["col_clues"][c]:
+            return False
+
+    return True
+
+
+def load_nonogram_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in NONOGRAM_MODES or not seed.isdigit():
+        return None
+
+    game_type = f"NONOGRAM_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+
+    puzzle = parse_nonogram_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+
+
+@app.get("/game/nonogram")
+def nonogram_menu():
+    return render_template("nonogram_menu.html", modes=NONOGRAM_MODES)
+
+
+@app.get("/game/nonogram/<mode>")
+def nonogram_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "NONOGRAM", NONOGRAM_MODES, lambda line: parse_nonogram_line(line) is not None
+        )
+        if daily is None:
+            return redirect("/game/nonogram")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/nonogram/{daily_mode}/{daily_seed}?daily={daily_date}")
+
+    if mode not in NONOGRAM_MODES:
+        return redirect("/game/nonogram")
+
+    lines = fetch_asset_lines(f"NONOGRAM_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_nonogram_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/nonogram")
+
+    return redirect(f"/game/nonogram/{mode}/{random.choice(valid_seeds)}")
+
+
+@app.route("/game/nonogram/<mode>/<seed>", methods=["GET", "POST"])
+def nonogram_ingame(mode="", seed=""):
+    loaded = load_nonogram_puzzle(mode, seed)
+
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/nonogram")
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != rows * cols:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if not verify_nonogram_solution(puzzle, submitted_solution):
+            return {"success": False, "reason": "incorrect_solution"}
+
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+
+        return {"success": True}
+
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "daily_date": request.args.get("daily", ""),
+        "label": mode.capitalize(),
+        "rows": rows,
+        "cols": cols,
+        "row_clues": puzzle["row_clues"],
+        "col_clues": puzzle["col_clues"],
+        "puzzle_id": intseed,
+    }
+
+    return render_template("nonogram_ingame.html", **page_data)
+
+
+@app.get("/game/nonogram/<mode>/<seed>/hint")
+def nonogram_hint(mode="", seed=""):
+    loaded = load_nonogram_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+
+    solution = puzzle["solution"]
+    board = [[int(solution[r * cols + c]) for c in range(cols)] for r in range(rows)]
+
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
+ 
+# ---------------------------------------------------------------------------
+# Queens
+#
+# Puzzle files (assets/QUEENS_<MODE>.txt) hold one puzzle per line, space separated:
+#   size <size*size region numbers (1 to size)> <size*size solution: 1 = queen, 0 = empty> <steps...>
+# Cells are stored row by row. The solution may also be written as one string of digits.
+# ---------------------------------------------------------------------------
+ 
+QUEENS_MODES = ("easy", "medium", "hard")
+ 
+ 
+def parse_queens_line(line):
+    tokens = line.split()
+    if not tokens or not tokens[0].isdigit():
+        return None
+ 
+    size = int(tokens[0])
+    if size < 1 or size > 20:
+        return None
+    total = size * size
+    if len(tokens) < 1 + total:
+        return None
+ 
+    region_tokens = tokens[1:1 + total]
+    if not all(t.isdigit() and 1 <= int(t) <= size for t in region_tokens):
+        return None
+    regions = [int(t) - 1 for t in region_tokens]
+    if len(set(regions)) != size:
+        return None
+ 
+    pos = 1 + total
+    solution = ""
+    while pos < len(tokens) and len(solution) < total:
+        solution += tokens[pos]
+        pos += 1
+    if len(solution) != total or any(ch not in "01" for ch in solution):
+        return None
+ 
+    return {
+        "size": size,
+        "regions": regions,
+        "solution": solution,
+        "steps": tokens[pos:],
+    }
+ 
+ 
+def verify_queens_solution(puzzle, submitted):
+    """A board is solved if every row, column and region has one queen and no two queens touch."""
+    size = puzzle["size"]
+    regions = puzzle["regions"]
+ 
+    if submitted == puzzle["solution"]:
+        return True
+    if len(submitted) != size * size or any(ch not in "01" for ch in submitted):
+        return False
+ 
+    queens = [i for i, ch in enumerate(submitted) if ch == "1"]
+    if len(queens) != size:
+        return False
+ 
+    if len({q // size for q in queens}) != size:
+        return False
+    if len({q % size for q in queens}) != size:
+        return False
+    if len({regions[q] for q in queens}) != size:
+        return False
+ 
+    for i, first in enumerate(queens):
+        for second in queens[i + 1:]:
+            if abs(first // size - second // size) <= 1 and abs(first % size - second % size) <= 1:
+                return False
+ 
+    return True
+ 
+ 
+def load_queens_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in QUEENS_MODES or not seed.isdigit():
+        return None
+ 
+    game_type = f"QUEENS_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+ 
+    puzzle = parse_queens_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+ 
+ 
+@app.get("/game/queens")
+def queens_menu():
+    return render_template("queens_menu.html", modes=QUEENS_MODES)
+ 
+ 
+@app.get("/game/queens/<mode>")
+def queens_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "QUEENS", QUEENS_MODES, lambda line: parse_queens_line(line) is not None
+        )
+        if daily is None:
+            return redirect("/game/queens")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/queens/{daily_mode}/{daily_seed}?daily={daily_date}")
+ 
+    if mode not in QUEENS_MODES:
+        return redirect("/game/queens")
+ 
+    lines = fetch_asset_lines(f"QUEENS_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_queens_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/queens")
+ 
+    return redirect(f"/game/queens/{mode}/{random.choice(valid_seeds)}")
+ 
+ 
+@app.route("/game/queens/<mode>/<seed>", methods=["GET", "POST"])
+def queens_ingame(mode="", seed=""):
+    loaded = load_queens_puzzle(mode, seed)
+ 
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/queens")
+ 
+    game_type, intseed, puzzle = loaded
+    size = puzzle["size"]
+ 
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+ 
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != size * size:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+ 
+        if not verify_queens_solution(puzzle, submitted_solution):
+            return {"success": False, "reason": "incorrect_solution"}
+ 
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+ 
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+ 
+        return {"success": True}
+ 
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "daily_date": request.args.get("daily", ""),
+        "label": mode.capitalize(),
+        "size": size,
+        "regions_flat": puzzle["regions"],
+        "puzzle_id": intseed,
+    }
+ 
+    return render_template("queens_ingame.html", **page_data)
+ 
+ 
+@app.get("/game/queens/<mode>/<seed>/hint")
+def queens_hint(mode="", seed=""):
+    loaded = load_queens_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+ 
+    game_type, intseed, puzzle = loaded
+    size = puzzle["size"]
+ 
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+ 
+    solution = puzzle["solution"]
+    board = [[int(solution[r * size + c]) for c in range(size)] for r in range(size)]
+ 
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+ 
+ 
 def format_completion_time(seconds):
     seconds = max(0, int(seconds))
     minutes, remaining = divmod(seconds, 60)
     return f"{minutes}:{remaining:02d}"
-
+ 
 
 @app.get("/profile")
 @login_required
@@ -1213,6 +1710,9 @@ def profile():
         elif game_type.startswith("KDOKU_"):
             game_name = "K-doku"
             difficulty = game_type.removeprefix("KDOKU_").title()
+        elif game_type.startswith("NONOGRAM_"):
+            game_name = "Nonogram"
+            difficulty = game_type.removeprefix("NONOGRAM_").title()
         else:
             game_name = "Sudoku"
             difficulty = game_type.removeprefix("SUDOKU_").title()

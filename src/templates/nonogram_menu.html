@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Nonogram · puzzl.online{% endblock %}
+{% block content %}
+<nav class="crumbs" aria-label="Breadcrumb"><a href="{{ url_for('index') }}">Games</a> / Nonogram</nav>
+
+<section class="intro">
+  <h1>Nonogram</h1>
+  <p class="lead">Fill in squares to reveal a hidden picture. The numbers next to each row and column are the lengths of its blocks of filled squares, in order, with at least one empty square between blocks.</p>
+</section>
+
+<section class="daily" data-daily-game="nonogram">
+  <div>
+    <h2>Daily challenge</h2>
+    <p data-daily-message>Today's puzzle is the same for every player.</p>
+  </div>
+  <a class="btn" data-daily-button href="{{ url_for('nonogram_randseed', mode='daily') }}">
+    Play daily
+  </a>
+</section>
+
+<section aria-labelledby="levels">
+  <h2 id="levels" class="section-title">Or choose a difficulty</h2>
+  <div class="level-list">
+    {% for key, label, blurb in [
+      ('easy', 'Easy', 'Small grid. Only basic techniques required.'),
+      ('medium', 'Medium', 'Medium grid. May require intermediate techniques.'),
+      ('hard', 'Hard', 'Large grid. May require advanced techniques.')] %}
+    <a class="level" href="{{ url_for('nonogram_randseed', mode=key) }}">
+      <span class="level-name">{{ label }}</span>
+      <span class="level-blurb">{{ blurb }}</span>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

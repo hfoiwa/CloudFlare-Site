@@ -1,0 +1,1153 @@
+{% extends "base.html" %}
+{% block title %}Queens · {{ label or 'Game' }}{% endblock %}
+{% block content %}
+{# Expects: size, regions_flat (flat list of 0-based region ids), label, mode, seed, daily_date (empty unless this is the daily puzzle) #}
+<style>
+  .q-board {
+    position: relative;
+    grid-template-columns: repeat(var(--size), 1fr);
+    grid-template-rows: repeat(var(--size), 1fr);
+    aspect-ratio: 1;
+  }
+  .q-board .cell {
+    position: relative;
+    border-radius: 0;
+    padding: 0;
+    min-width: 0;
+  }
+
+  /* Region colors: a translucent tint layered over whatever the cell state paints. */
+  .q-board .cell {
+    background-image: linear-gradient(var(--region-tint, transparent), var(--region-tint, transparent));
+  }
+
+  /* Region boundaries: one SVG overlay of continuous lines, so no slivers can appear between cell borders. */
+  .region-lines {
+    position: absolute;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .region-lines path {
+    fill: none;
+    stroke: var(--grid-strong, var(--ink));
+    stroke-width: 2px;
+    stroke-linecap: square;
+    vector-effect: non-scaling-stroke;
+  }
+
+  /* Queens and "no queen" marks */
+  .q-board .cell::before {
+    content: '';
+    position: absolute;
+    inset: 14%;
+    pointer-events: none;
+  }
+  .q-board .cell.queen::before {
+    background-color: var(--ink, currentColor);
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2.5 7.5l4.2 4.3L12 4l5.3 7.8 4.2-4.3-1.9 11H4.4z'/%3E%3Crect x='4.4' y='20' width='15.2' height='2.2' rx='0.6'/%3E%3Ccircle cx='2.5' cy='6' r='1.6'/%3E%3Ccircle cx='12' cy='3' r='1.6'/%3E%3Ccircle cx='21.5' cy='6' r='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M2.5 7.5l4.2 4.3L12 4l5.3 7.8 4.2-4.3-1.9 11H4.4z'/%3E%3Crect x='4.4' y='20' width='15.2' height='2.2' rx='0.6'/%3E%3Ccircle cx='2.5' cy='6' r='1.6'/%3E%3Ccircle cx='12' cy='3' r='1.6'/%3E%3Ccircle cx='21.5' cy='6' r='1.6'/%3E%3C/svg%3E") center / contain no-repeat;
+  }
+  .q-board .cell.marked::before,
+  .q-board .cell.f-pending::before {
+    content: '×';
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(0.9rem, 3vw, 1.6rem);
+    line-height: 1;
+    color: var(--ink, currentColor);
+    opacity: 0.5;
+  }
+  .q-board .cell.conflict { background-color: rgba(217, 83, 79, 0.35); }
+  .q-board .cell.queen.conflict::before { background-color: #c0392b; }
+  .q-board .cell.hint-wrong {
+    background-color: rgba(217, 83, 79, 0.35);
+    outline: 2px solid #d9534f;
+    outline-offset: -2px;
+  }
+
+  /* Hint highlights */
+  .cell.hint-relevant {
+    background-color: rgba(255, 193, 7, 0.32);
+    outline: 2px solid rgba(255, 160, 0, 0.6);
+    outline-offset: -2px;
+  }
+  .cell.hint-contradiction {
+    background-color: rgba(217, 83, 79, 0.4);
+    outline: 2px solid rgba(217, 83, 79, 0.85);
+    outline-offset: -2px;
+  }
+  .q-board .cell.hint-target {
+    background-color: #f4d03f !important;
+    background-image: none !important;
+  }
+
+  /* In-depth views: f-new = just changed, f-pending = about to change,
+     f-sim = follows from the assumption, f-assumed = the assumed cell */
+  .q-board .cell.marked.f-new::before { color: #d9534f; font-weight: 800; opacity: 1; }
+  .q-board .cell.queen.f-new { background-color: rgba(46, 204, 113, 0.35); }
+  .q-board .cell.f-pending {
+    outline: 2px dashed rgba(217, 83, 79, 0.9);
+    outline-offset: -3px;
+  }
+  .q-board .cell.f-pending::before { color: #d9534f; opacity: 1; }
+  .q-board .cell.f-sim { background-color: rgba(42, 111, 219, 0.2); }
+  .q-board .cell.f-assumed {
+    outline: 2px solid #c0392b;
+    outline-offset: -2px;
+  }
+
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .board-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .board-confirm[hidden] { display: none; }
+  .board-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .board-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .board-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+  /* Hint, Clear and Leave game each take the full width, on desktop and on mobile. */
+  .side .actions > * {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .hint-menu { overflow-y: auto; }
+  .hint-rule-explain {
+    margin: 0.4rem 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+</style>
+
+<div class="game-layout">
+  <section class="board-wrap">
+    <div class="board q-board" id="board" role="grid" aria-label="Queens board" style="--size: {{ size }};">
+      {% for r in range(size) %}
+        {% for c in range(size) %}
+        <button type="button" role="gridcell" class="cell"
+          data-row="{{ r }}" data-col="{{ c }}" data-region="{{ regions_flat[r * size + c] }}"
+          aria-label="Row {{ r + 1 }}, column {{ c + 1 }}"></button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+
+    <div class="board-confirm" id="clear-confirm" hidden>
+      <div class="board-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="board-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="status">
+      <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
+      <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
+      <a class="btn btn-ghost" href="{{ url_for('queens_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <p class="hint-rule-explain" id="hint-rule-explain"></p>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
+    </div>
+  </aside>
+</div>
+
+<script>
+  const SIZE = {{ size }};
+  const REGION_OF = {{ regions_flat | tojson }};
+  const DAILY_DATE = {{ daily_date | tojson }};
+
+  const cells = Array.from(document.querySelectorAll('.cell'));
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
+  let deepInDepthActive = false;
+
+  // ---- Board geometry -------------------------------------------------------
+  // Units are the rows, then the columns, then the regions. Every unit needs exactly one queen.
+  const rowOf = (index) => Math.floor(index / SIZE);
+  const colOf = (index) => index % SIZE;
+
+  const unitCells = [];
+  for (let r = 0; r < SIZE; r += 1) unitCells.push(Array.from({ length: SIZE }, (_, c) => r * SIZE + c));
+  for (let c = 0; c < SIZE; c += 1) unitCells.push(Array.from({ length: SIZE }, (_, r) => r * SIZE + c));
+  for (let g = 0; g < SIZE; g += 1) unitCells.push([]);
+  REGION_OF.forEach((region, index) => unitCells[2 * SIZE + region].push(index));
+
+  const cellUnits = cells.map((_, index) => [rowOf(index), SIZE + colOf(index), 2 * SIZE + REGION_OF[index]]);
+  const unitKind = (unit) => Math.floor(unit / SIZE);   // 0 row, 1 column, 2 region
+
+  // Cells touching in any direction, diagonals included
+  const neighborCells = (index) => {
+    const result = [];
+    for (let r = Math.max(0, rowOf(index) - 1); r <= Math.min(SIZE - 1, rowOf(index) + 1); r += 1) {
+      for (let c = Math.max(0, colOf(index) - 1); c <= Math.min(SIZE - 1, colOf(index) + 1); c += 1) {
+        if (r * SIZE + c !== index) result.push(r * SIZE + c);
+      }
+    }
+    return result;
+  };
+
+  // What a queen takes away from the other cells: its row, column and region, and the cells touching it
+  const cellAttacks = cells.map((_, index) => {
+    const attacks = new Set(neighborCells(index));
+    cellUnits[index].forEach(unit => unitCells[unit].forEach(other => attacks.add(other)));
+    attacks.delete(index);
+    return attacks;
+  });
+
+  const cellName = (index) => `R${rowOf(index) + 1}C${colOf(index) + 1}`;
+
+  // ---- Region colors --------------------------------------------------------
+  // Every region gets a random color; regions that touch never share one. With enough colors every region
+  // has its own, so a region can be called by its color.
+  const REGION_COLORS = [
+    { name: 'red', hue: 0 }, { name: 'orange', hue: 28 }, { name: 'yellow', hue: 52 }, { name: 'lime', hue: 85 },
+    { name: 'green', hue: 128 }, { name: 'teal', hue: 170 }, { name: 'cyan', hue: 192 }, { name: 'blue', hue: 220 },
+    { name: 'purple', hue: 265 }, { name: 'magenta', hue: 305 }, { name: 'pink', hue: 335 }
+  ];
+
+  const shuffle = (list) => {
+    const result = [...list];
+    for (let i = result.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [result[i], result[j]] = [result[j], result[i]];
+    }
+    return result;
+  };
+
+  const regionAdjacency = (diagonals) => {
+    const adjacency = Array.from({ length: SIZE }, () => new Set());
+    cells.forEach((_, index) => {
+      neighborCells(index).forEach(other => {
+        const isDiagonal = rowOf(other) !== rowOf(index) && colOf(other) !== colOf(index);
+        if (isDiagonal && !diagonals) return;
+        if (REGION_OF[other] !== REGION_OF[index]) {
+          adjacency[REGION_OF[index]].add(REGION_OF[other]);
+          adjacency[REGION_OF[other]].add(REGION_OF[index]);
+        }
+      });
+    });
+    return adjacency;
+  };
+
+  const colorRegions = (adjacency, colorCount) => {
+    const order = shuffle(adjacency.map((_, region) => region));
+    order.sort((a, b) => adjacency[b].size - adjacency[a].size);
+    const colors = new Array(adjacency.length).fill(-1);
+    let budget = 50000;
+
+    const assign = (k) => {
+      if (k === order.length) return true;
+      if (budget < 0) return false;
+      budget -= 1;
+
+      const region = order[k];
+      const used = new Set([...adjacency[region]].map(other => colors[other]));
+      for (const color of shuffle(Array.from({ length: colorCount }, (_, i) => i))) {
+        if (used.has(color)) continue;
+        colors[region] = color;
+        if (assign(k + 1)) return true;
+        colors[region] = -1;
+      }
+      return false;
+    };
+
+    return assign(0) ? colors : null;
+  };
+
+  const hueDistance = (a, b) => {
+    const diff = Math.abs(a - b) % 360;
+    return Math.min(diff, 360 - diff);
+  };
+
+  // One color per region, in a random order that keeps touching regions' hues far apart.
+  const uniqueColors = () => {
+    const adjacency = regionAdjacency(true);
+    let best = null;
+    let bestScore = -1;
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      const order = shuffle(REGION_COLORS.map((_, i) => i)).slice(0, SIZE);
+      let score = 360;
+      adjacency.forEach((others, region) => others.forEach(other => {
+        score = Math.min(score, hueDistance(REGION_COLORS[order[region]].hue, REGION_COLORS[order[other]].hue));
+      }));
+      if (score > bestScore) {
+        bestScore = score;
+        best = order;
+      }
+    }
+    return best;
+  };
+
+  let regionColorNames = null;   // set when every region has its own color
+
+  const applyRegionColors = () => {
+    let hues;
+    if (SIZE <= REGION_COLORS.length) {
+      const order = uniqueColors();
+      hues = order.map(i => REGION_COLORS[i].hue);
+      regionColorNames = order.map(i => REGION_COLORS[i].name);
+    } else {
+      const palette = shuffle(REGION_COLORS.map(color => color.hue));
+      const colors = colorRegions(regionAdjacency(true), palette.length)
+        || colorRegions(regionAdjacency(false), palette.length)
+        || Array.from({ length: SIZE }, (_, region) => region % palette.length);
+      hues = colors.map(color => palette[color]);
+    }
+
+    cells.forEach((cell, index) => {
+      cell.style.setProperty('--region-tint', `hsla(${hues[REGION_OF[index]]}, 75%, 55%, 0.42)`);
+    });
+  };
+
+  applyRegionColors();
+
+  // ---- Unit names, for the hints ------------------------------------------------
+  const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+  const unitName = (unit) => {
+    if (unitKind(unit) === 0) return `row ${unit + 1}`;
+    if (unitKind(unit) === 1) return `column ${unit - SIZE + 1}`;
+    const region = unit - 2 * SIZE;
+    return regionColorNames ? `the ${regionColorNames[region]} region` : 'the highlighted region';
+  };
+  const unitList = (units) => {
+    if (units.length === 1) return unitName(units[0]);
+    const kind = unitKind(units[0]);
+    const join = (items) => (items.length === 2 ? `${items[0]} and ${items[1]}` : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+    if (kind === 0) return `rows ${join(units.map(unit => unit + 1))}`;
+    if (kind === 1) return `columns ${join(units.map(unit => unit - SIZE + 1))}`;
+    return regionColorNames
+      ? `the ${join(units.map(unit => regionColorNames[unit - 2 * SIZE]))} regions`
+      : 'the highlighted regions';
+  };
+  const unitsCells = (units) => units.flatMap(unit => unitCells[unit]);
+
+  // ---- Region lines -------------------------------------------------------------
+  // Region lines follow the active theme through --grid-strong.
+  const board = document.getElementById('board');
+  board.style.setProperty('--region-line', 'var(--grid-strong, var(--ink))');
+
+  // Region boundaries as continuous SVG lines laid over the cell area.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const regionLines = document.createElementNS(SVG_NS, 'svg');
+  regionLines.setAttribute('class', 'region-lines');
+  regionLines.setAttribute('viewBox', `0 0 ${SIZE} ${SIZE}`);
+  regionLines.setAttribute('preserveAspectRatio', 'none');
+  regionLines.setAttribute('aria-hidden', 'true');
+
+  const regionPath = document.createElementNS(SVG_NS, 'path');
+  let pathData = '';
+  for (let row = 1; row < SIZE; row += 1) {
+    let start = -1;
+    for (let col = 0; col <= SIZE; col += 1) {
+      const differs = col < SIZE && REGION_OF[(row - 1) * SIZE + col] !== REGION_OF[row * SIZE + col];
+      if (differs && start === -1) start = col;
+      if (!differs && start !== -1) {
+        pathData += `M${start} ${row}H${col}`;
+        start = -1;
+      }
+    }
+  }
+  for (let col = 1; col < SIZE; col += 1) {
+    let start = -1;
+    for (let row = 0; row <= SIZE; row += 1) {
+      const differs = row < SIZE && REGION_OF[row * SIZE + col - 1] !== REGION_OF[row * SIZE + col];
+      if (differs && start === -1) start = row;
+      if (!differs && start !== -1) {
+        pathData += `M${col} ${start}V${row}`;
+        start = -1;
+      }
+    }
+  }
+  regionPath.setAttribute('d', pathData);
+  regionLines.appendChild(regionPath);
+  board.appendChild(regionLines);
+
+  // Keep the overlay exactly on top of the cells, whatever padding or borders the board has.
+  const positionRegionLines = () => {
+    const boardRect = board.getBoundingClientRect();
+    const first = cells[0].getBoundingClientRect();
+    const last = cells[cells.length - 1].getBoundingClientRect();
+    const originX = boardRect.left + board.clientLeft;
+    const originY = boardRect.top + board.clientTop;
+    regionLines.style.left = `${first.left - originX}px`;
+    regionLines.style.top = `${first.top - originY}px`;
+    regionLines.style.width = `${last.right - first.left}px`;
+    regionLines.style.height = `${last.bottom - first.top}px`;
+  };
+  positionRegionLines();
+  window.addEventListener('resize', positionRegionLines);
+  if (window.ResizeObserver) new ResizeObserver(positionRegionLines).observe(board);
+
+  // ---- Board state ------------------------------------------------------------
+  // The player marks cells as "no queen" or "queen" (class "marked" / "queen").
+  // A solver grid uses "0" = open, "1" = queen and "2" = no queen.
+  const hasQueen = (index) => cells[index].classList.contains('queen');
+
+  // Cells ruled out by hint steps. They are kept so later steps still work after a rebuild.
+  const hintEliminations = new Set();
+
+  // Saves the board in this browser so it is still there when the player comes back.
+  const boardState = window.puzzlBoardState
+    ? window.puzzlBoardState.forPuzzle('queens', {{ mode | tojson }}, {{ seed | tojson }})
+    : { save() {}, load() { return null; }, clear() {} };
+
+  const saveBoardState = () => {
+    boardState.save(cells.map(cell => (cell.classList.contains('queen') ? 'q' : (cell.classList.contains('marked') ? 'x' : ''))));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((entry, index) => {
+      if (entry === 'q') cells[index].classList.add('queen');
+      else if (entry === 'x') cells[index].classList.add('marked');
+    });
+  };
+
+  const buildGrid = () => {
+    const grid = cells.map((_, index) => (hasQueen(index) ? '1' : '0'));
+    // A queen rules out everything it attacks.
+    cells.forEach((_, index) => {
+      if (grid[index] === '1') cellAttacks[index].forEach(other => { if (grid[other] === '0') grid[other] = '2'; });
+    });
+    cells.forEach((cell, index) => {
+      if (grid[index] === '0' && cell.classList.contains('marked')) grid[index] = '2';
+    });
+    hintEliminations.forEach(index => { if (grid[index] === '0') grid[index] = '2'; });
+    return grid;
+  };
+
+  const clearHintHighlights = () => {
+    cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'hint-contradiction'));
+  };
+
+  // A queen is in conflict if another queen shares its row, column or region, or touches it.
+  const updateConflicts = () => {
+    cells.forEach((cell, index) => {
+      let conflict = false;
+      if (hasQueen(index)) {
+        for (const other of cellAttacks[index]) {
+          if (hasQueen(other)) {
+            conflict = true;
+            break;
+          }
+        }
+      }
+      cell.classList.toggle('conflict', conflict);
+    });
+  };
+
+  // ---- Solver (mirrors the rules in queenssolver.py) ---------------------------------
+  const placeQueen = (grid, cell) => {
+    grid[cell] = '1';
+    cellAttacks[cell].forEach(other => { if (grid[other] === '0') grid[other] = '2'; });
+  };
+
+  const openCells = (grid, unit) => unitCells[unit].filter(cell => grid[cell] === '0');
+  const unitHasQueen = (grid, unit) => unitCells[unit].some(cell => grid[cell] === '1');
+
+  // A contradiction is a unit without a queen and without any cell left for one.
+  const findContradiction = (grid) => {
+    for (let unit = 0; unit < unitCells.length; unit += 1) {
+      if (!unitHasQueen(grid, unit) && openCells(grid, unit).length === 0) return { type: 'unit', unit };
+    }
+    return null;
+  };
+
+  // Changes are [cell, '1' for a queen or '2' for no queen].
+  const applyChanges = (grid, changes) => {
+    for (const [cell, state] of changes) {
+      if (state === '1') {
+        if (grid[cell] === '1') continue;
+        if (grid[cell] !== '0') return { ok: false, contradiction: { type: 'needs-queen', cell } };
+        placeQueen(grid, cell);
+      } else {
+        if (grid[cell] === '1') return { ok: false, contradiction: { type: 'has-queen', cell } };
+        if (grid[cell] === '0') grid[cell] = '2';
+      }
+    }
+    return { ok: true };
+  };
+
+  // The changes a rule makes on a grid. The arguments are the ones in the step.
+  const ruleChanges = (grid, rule, args) => {
+    if (rule === 'o') return [[args[1], '1']];
+
+    if (rule === 'c') return args.slice(1).map(cell => [cell, '2']);
+
+    if (rule === 'b' || rule === 'n') {
+      const half = rule === 'b' ? 1 : args.length / 2;
+      const subset = args.slice(0, half);
+      const others = args.slice(half);
+      const kind = unitKind(subset[0]);
+
+      const changes = [];
+      others.forEach(unit => unitCells[unit].forEach(cell => {
+        if (grid[cell] === '0' && !subset.includes(cellUnits[cell][kind])) changes.push([cell, '2']);
+      }));
+      return changes;
+    }
+
+    return [];
+  };
+
+  // What a rule does, in words. `grid` is the grid before the rule is applied.
+  const describeRule = (grid, rule, args) => {
+    if (rule === 'o') {
+      const unit = args[0];
+      return {
+        title: 'Only one square left',
+        relevant: unitCells[unit],
+        text: `${capitalize(unitName(unit))} has only one square left for its queen: ${cellName(args[1])}. So the queen goes there.`
+      };
+    }
+
+    if (rule === 'b') {
+      const [from, into] = args;
+      return {
+        title: 'Squares shared with another unit',
+        relevant: unitsCells([from, into]),
+        text: `All the squares that are left in ${unitName(from)} are also in ${unitName(into)}. So the queen of ${unitName(from)} is also the queen of ${unitName(into)}, `
+          + `and no other square in ${unitName(into)} can have a queen.`
+      };
+    }
+
+    if (rule === 'c') {
+      const unit = args[0];
+      return {
+        title: 'No room left for a queen',
+        relevant: unitCells[unit],
+        text: `A queen in any of the red × squares would take away every square that is left in ${unitName(unit)}, so it would be left without a queen. `
+          + 'So none of those squares can have a queen.'
+      };
+    }
+
+    if (rule === 'n') {
+      const half = args.length / 2;
+      const from = args.slice(0, half);
+      const into = args.slice(half);
+      return {
+        title: `${half} ${half === 1 ? 'unit' : 'units'} inside ${half} others`,
+        relevant: unitsCells([...from, ...into]),
+        text: `All the squares that are left in ${unitList(from)} are inside ${unitList(into)}. So the queens of ${unitList(into)} are the queens of ${unitList(from)}, `
+          + `and no other square in ${unitList(into)} can have a queen.`
+      };
+    }
+
+    return { title: rule, relevant: [], text: 'A further deduction is applied.' };
+  };
+
+  const describeContradiction = (found) => {
+    if (found.type === 'unit') {
+      return {
+        cells: unitCells[found.unit],
+        text: `Contradiction: ${unitName(found.unit)} has no square left for its queen.`
+      };
+    }
+    if (found.type === 'needs-queen') {
+      return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to hold a queen, but it can't have one.` };
+    }
+    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be empty, but it already has a queen.` };
+  };
+
+  // Whether the queens on the board are a solution
+  const isSolved = () => {
+    const queens = cells.map((_, index) => index).filter(hasQueen);
+    if (queens.length !== SIZE) return false;
+    for (let unit = 0; unit < unitCells.length; unit += 1) {
+      if (unitCells[unit].filter(hasQueen).length !== 1) return false;
+    }
+    return queens.every(queen => ![...cellAttacks[queen]].some(hasQueen));
+  };
+
+  // ---- Input ------------------------------------------------------------------
+  const submitCompletion = async () => {
+    if (completionSubmitted || !isSolved()) return;
+
+    const solution = cells.map((_, index) => (hasQueen(index) ? '1' : '0')).join('');
+
+    try {
+      const response = await fetch("{{ url_for('queens_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        if (window.puzzlDaily && DAILY_DATE) window.puzzlDaily.complete('queens', DAILY_DATE);
+        showHintMenu('Puzzle completed!');
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
+
+  const refresh = () => {
+    updateConflicts();
+    saveBoardState();
+    submitCompletion();
+  };
+
+  // Clicking a square cycles it: empty -> no queen (×) -> queen -> empty.
+  const cycleCell = (index) => {
+    if (deepInDepthActive) return;
+
+    const cell = cells[index];
+    clearHintHighlights();
+    if (cell.classList.contains('queen')) {
+      cell.classList.remove('queen');
+    } else if (cell.classList.contains('marked')) {
+      cell.classList.remove('marked');
+      cell.classList.add('queen');
+    } else {
+      cell.classList.add('marked');
+    }
+    refresh();
+  };
+
+  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
+
+  restoreBoardState();
+  updateConflicts();
+
+  // ---- Hint UI ----------------------------------------------------------------
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const hintRuleExplain = document.getElementById('hint-rule-explain');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const anchor = document.querySelector('.actions');
+      const gameLayout = document.querySelector('.game-layout');
+      const anchorRect = anchor.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${anchorRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${anchorRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${anchorRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${Math.max(anchorRect.height, 200)}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  let deepRecords = [];
+  let lastHintPlaced = new Set();
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  const FRAME_CLASSES = ['queen', 'marked', 'f-new', 'f-pending', 'f-sim', 'f-assumed', 'hint-target'];
+
+  // Puts the board back the way it was before the in-depth view replaced it with the solver's state.
+  const closeInDepth = () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        cell.classList.remove(...FRAME_CLASSES);
+        if (deepBaselineBoard[index].queen) cell.classList.add('queen');
+        if (deepBaselineBoard[index].marked) cell.classList.add('marked');
+      });
+      deepBaselineBoard = null;
+      updateConflicts();
+    }
+
+    cells.forEach(cell => cell.classList.remove('hint-relevant', 'hint-contradiction'));
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
+  };
+
+  hintClose.addEventListener('click', () => {
+    closeInDepth();
+    clearHintHighlights();
+    hintMenu.hidden = true;
+  });
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    showHintMenu('Loading hint…');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('queens_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      showHintMenu('Could not load a hint.');
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  // Every in-depth view is a "frame": a full solver grid, the cells that just changed (or are about to),
+  // and the cells the explanation talks about.
+  const diffCells = (previous, next) => {
+    const changed = [];
+    next.forEach((state, index) => { if (state !== previous[index]) changed.push(index); });
+    return changed;
+  };
+
+  const frameFromRecord = (record, viewIndex) => {
+    const marks = {};
+    record.changes.forEach(index => { marks[index] = viewIndex === 0 ? 'pending' : 'new'; });
+    return {
+      title: record.title,
+      label: viewIndex === 0 ? 'Before' : 'After',
+      explanation: record.explanation || '',
+      relevant: record.relevant || [],
+      contradiction: [],
+      state: viewIndex === 0 ? record.before : record.after,
+      marks
+    };
+  };
+
+  const renderFrame = (frame) => {
+    hintRuleTitle.textContent = frame.title;
+    hintRuleExplain.textContent = frame.explanation || '';
+
+    const relevant = new Set(frame.relevant || []);
+    const contradiction = new Set(frame.contradiction || []);
+
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('hint-relevant', relevant.has(index) && !contradiction.has(index));
+      cell.classList.toggle('hint-contradiction', contradiction.has(index));
+
+      cell.classList.remove(...FRAME_CLASSES, 'conflict', 'hint-wrong');
+      const state = frame.state[index];
+      if (state === '1') cell.classList.add('queen');
+      else if (state === '2') cell.classList.add('marked');
+
+      const mark = frame.marks && frame.marks[index];
+      if (mark === 'new') cell.classList.add('f-new');
+      else if (mark === 'pending') cell.classList.add('f-pending');
+
+      if (frame.assumed === index) cell.classList.add('f-assumed');
+      else if (frame.simBase && state !== frame.simBase[index]) cell.classList.add('f-sim');
+      if (frame.target === index) cell.classList.add('hint-target');
+    });
+  };
+
+  const showTimelineState = () => {
+    const frame = deepTimeline[deepTimelineIndex];
+    renderFrame(frame);
+    candidateStateLabel.textContent = deepTimeline.length > 2
+      ? `${frame.label} · ${deepTimelineIndex + 1}/${deepTimeline.length}`
+      : frame.label;
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+  };
+
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+    clearHintHighlights();
+
+    deepBaselineBoard = cells.map(cell => ({
+      queen: cell.classList.contains('queen'),
+      marked: cell.classList.contains('marked')
+    }));
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      if (record.frames) {
+        record.frames.forEach(frame => deepTimeline.push(frame));
+      } else {
+        deepTimeline.push(frameFromRecord(record, 0));
+        deepTimeline.push(frameFromRecord(record, 1));
+      }
+    });
+
+    deepTimelineIndex = 0;
+    hintInDepth.hidden = false;
+    hintDeep.hidden = true;
+    showTimelineState();
+  };
+
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      showTimelineState();
+    }
+  });
+  candidateNext.addEventListener('click', () => {
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      showTimelineState();
+    }
+  });
+
+  // ---- Search rule: proof by contradiction -------------------------------------
+  // s(cell,state,rule,args,rule,args,...): assuming `cell` has a queen (state 1) or has none (state 0)
+  // and then applying the listed rules leads to a contradiction, so it has to be the other way around.
+  const parseSearchStep = (step) => {
+    const inner = /^s\((.*)\)$/.exec(step);
+    if (!inner) return null;
+
+    const tokens = inner[1].split(',');
+    const cell = Number(tokens[0]);
+    const assumed = tokens[1];
+    if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length || (assumed !== '1' && assumed !== '0')) return null;
+
+    const subSteps = [];
+    tokens.slice(2).forEach(token => {
+      if (/^[a-z]$/.test(token)) subSteps.push({ rule: token, args: [] });
+      else if (subSteps.length) subSteps[subSteps.length - 1].args.push(Number(token));
+    });
+    return { cell, assumed, subSteps };
+  };
+
+  // `grid` is the current grid. Returns null for a step that can't be read, { noop: true } when there
+  // is nothing to do, or { queen: cell } / { mark: cell } for what the contradiction proves.
+  const applySearchRule = (step, grid) => {
+    const parsed = parseSearchStep(step);
+    if (!parsed) return null;
+
+    const { cell, assumed, subSteps } = parsed;
+    const proves = assumed === '1' ? '2' : '1';
+    const name = cellName(cell);
+
+    if (grid[cell] !== '0') {
+      // Already decided: a queen that is already on the board means this placing step was skipped.
+      return { noop: true, skippedPlacement: proves === '1' && grid[cell] === '1' };
+    }
+
+    const title = `Contradiction search: can ${name} ${assumed === '1' ? 'have a queen' : 'have no queen'}?`;
+    const base = [...grid];
+    const st = [...grid];
+    const frames = [];
+
+    const snapshot = (label, explanation, extra) => {
+      frames.push({
+        title,
+        label,
+        explanation,
+        relevant: [],
+        contradiction: [],
+        marks: {},
+        assumed: cell,
+        simBase: base,
+        state: [...st],
+        ...extra
+      });
+    };
+    const marksFor = (previous) => {
+      const marks = {};
+      diffCells(previous, st).forEach(index => { if (index !== cell) marks[index] = 'new'; });
+      return marks;
+    };
+
+    // 1. Assume it.
+    const beforeAssume = [...st];
+    if (assumed === '1') placeQueen(st, cell);
+    else st[cell] = '2';
+    snapshot(
+      'Assume',
+      assumed === '1'
+        ? `Suppose ${name} has a queen. Then nothing it attacks can have one: its row, column and region and the squares touching it (the red marks). Let's see what follows.`
+        : `Suppose ${name} has no queen. Let's see what follows.`,
+      { relevant: [cell], marks: marksFor(beforeAssume) }
+    );
+
+    // 2. Follow the deductions until something breaks.
+    let found = findContradiction(st);
+    for (let k = 0; !found && k < subSteps.length; k += 1) {
+      const { rule, args } = subSteps[k];
+      const description = describeRule(st, rule, args);
+      const before = [...st];
+      const result = applyChanges(st, ruleChanges(st, rule, args));
+
+      snapshot(
+        `Step ${k + 1}`,
+        `Step ${k + 1}: ${description.text}`,
+        { relevant: description.relevant, marks: marksFor(before) }
+      );
+      found = result.ok ? findContradiction(st) : result.contradiction;
+    }
+
+    // 3. Show the contradiction.
+    if (found) {
+      const info = describeContradiction(found);
+      snapshot(
+        'Contradiction',
+        `${info.text} So ${name} ${assumed === '1' ? "can't have a queen" : 'must have a queen'}.`,
+        { contradiction: info.cells }
+      );
+    }
+
+    // 4. Conclusion on the real board.
+    const conclusionState = [...grid];
+    if (proves === '2') conclusionState[cell] = '2';
+    frames.push({
+      title,
+      label: 'Conclusion',
+      explanation: proves === '2'
+        ? `Assuming ${name} has a queen leads to a contradiction, so ${name} can't have a queen.`
+        : `Assuming ${name} has no queen leads to a contradiction, so ${name} must have a queen.`,
+      relevant: [cell],
+      contradiction: [],
+      marks: proves === '2' ? { [cell]: 'new' } : {},
+      state: conclusionState,
+      target: proves === '1' ? cell : null
+    });
+
+    deepRecords.push({ title, explanation: '', relevant: [cell], frames, changes: [cell] });
+
+    if (proves === '2') {
+      grid[cell] = '2';
+      hintEliminations.add(cell);
+      return { mark: cell };
+    }
+    return { queen: cell };
+  };
+
+  // ---- Hint button ----------------------------------------------------------------
+  const placeHintQueens = (placements, message, relevant) => {
+    placements.forEach(index => {
+      cells[index].classList.remove('marked');
+      cells[index].classList.add('queen');
+    });
+    lastHintPlaced = new Set(placements);
+
+    updateConflicts();
+    saveBoardState();
+    (relevant || []).forEach(index => { if (!placements.includes(index)) cells[index].classList.add('hint-relevant'); });
+    placements.forEach(index => cells[index].classList.add('hint-target'));
+
+    deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+    deepRecords = [];
+    showHintMenu(message);
+    if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    submitCompletion();
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      clearHintHighlights();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      const incorrect = [];
+      cells.forEach((cell, index) => {
+        const row = rowOf(index);
+        const col = colOf(index);
+        const shouldHaveQueen = data.solution[row][col] === 1;
+        const wrongQueen = cell.classList.contains('queen') && !shouldHaveQueen;
+        const wrongMark = cell.classList.contains('marked') && shouldHaveQueen;
+        if (wrongQueen || wrongMark) {
+          cell.classList.add('hint-wrong');
+          incorrect.push(`row ${row + 1}, column ${col + 1}`);
+        }
+      });
+
+      if (incorrect.length) {
+        showHintMenu(`Incorrect marks: ${incorrect.join('; ')}.`);
+        return;
+      }
+
+      deepRecords = [];
+      lastHintPlaced = new Set();
+      const grid = buildGrid();
+
+      while (nextStepIndex < data.steps.length) {
+        const step = data.steps[nextStepIndex];
+        nextStepIndex += 1;
+
+        if (step[0] === 's') {
+          const result = applySearchRule(step, grid);
+          if (!result) continue;
+          if (result.skippedPlacement) deepRecords = [];
+          if (result.queen !== undefined) {
+            placeHintQueens(
+              [result.queen],
+              `Assuming ${cellName(result.queen)} has no queen leads to a contradiction, so it must have a queen.`,
+              []
+            );
+            return;
+          }
+          continue;
+        }
+
+        const match = /^([a-z])\(([\d,]*)\)$/.exec(step);
+        if (!match) continue;
+        const rule = match[1];
+        const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+
+        const description = describeRule(grid, rule, args);
+        const before = [...grid];
+        const changes = ruleChanges(grid, rule, args);
+
+        if (rule === 'o') {
+          const target = args[1];
+          if (grid[target] === '1') {
+            // The queen of this step is already on the board: earlier steps no longer matter.
+            deepRecords = [];
+            continue;
+          }
+          placeHintQueens([target], description.text, description.relevant);
+          return;
+        }
+
+        const ruledOut = [];
+        changes.forEach(([cell, state]) => {
+          if (state === '2' && grid[cell] === '0') {
+            grid[cell] = '2';
+            hintEliminations.add(cell);
+            ruledOut.push(cell);
+          }
+        });
+
+        if (ruledOut.length > 0) {
+          deepRecords.push({
+            title: description.title,
+            explanation: description.text,
+            relevant: description.relevant,
+            before,
+            after: [...grid],
+            changes: ruledOut
+          });
+        }
+      }
+
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the queens on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => cell.classList.contains('queen') || cell.classList.contains('marked'));
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('queen', 'marked', 'conflict'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    boardState.clear();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+</script>
+{% endblock %}

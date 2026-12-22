@@ -1,0 +1,1205 @@
+{% extends "base.html" %}
+{% block title %}Nonogram · {{ label or 'Game' }}{% endblock %}
+{% block content %}
+{# Expects: rows, cols, row_clues, col_clues (lists of block lengths, empty for a line without any), label, mode, seed #}
+<style>
+  /* Board: a clue column on the left, a clue row on top, cells in between. */
+  .ng-board {
+    display: grid;
+    grid-template-columns: auto repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: auto repeat(var(--rows), auto);
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .ng-clue {
+    display: flex;
+    font-weight: 600;
+    font-size: clamp(0.62rem, 2.3vw, 0.95rem);
+    line-height: 1.2;
+    user-select: none;
+  }
+  .ng-clue.ng-col {
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 0 0 0.35em;
+  }
+  .ng-clue.ng-row {
+    flex-direction: row;
+    justify-content: flex-end;
+    align-items: center;
+    gap: 0.4em;
+    padding: 0 0.55em 0 0.3em;
+    white-space: nowrap;
+  }
+  .ng-clue.done { opacity: 0.35; }
+  .ng-clue.over { color: #d9534f; opacity: 1; }
+
+  .ng-board .cell {
+    position: relative;
+    aspect-ratio: 1;
+    min-width: 0;
+    padding: 0;
+    touch-action: none;
+  }
+  /* A heavier line after every fifth square makes it easier to count */
+  .ng-board .cell.g-right { box-shadow: inset -2px 0 0 rgba(128, 128, 128, 0.6); }
+  .ng-board .cell.g-bottom { box-shadow: inset 0 -2px 0 rgba(128, 128, 128, 0.6); }
+  .ng-board .cell.g-right.g-bottom {
+    box-shadow: inset -2px 0 0 rgba(128, 128, 128, 0.6), inset 0 -2px 0 rgba(128, 128, 128, 0.6);
+  }
+
+  .ng-board .cell.filled { background-color: #2f6fdb; }
+  /* "Empty" marks */
+  .ng-board .cell.cross::before {
+    content: '×';
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: clamp(0.8rem, 2.8vw, 1.4rem);
+    line-height: 1;
+    color: #8a8f98;
+    pointer-events: none;
+  }
+  .ng-board .cell.hint-wrong {
+    background-color: rgba(217, 83, 79, 0.28);
+    outline: 2px solid #d9534f;
+    outline-offset: -2px;
+  }
+
+  /* Hint highlights */
+  .cell.hint-relevant {
+    background-color: rgba(255, 193, 7, 0.28);
+    outline: 2px solid rgba(255, 160, 0, 0.55);
+    outline-offset: -2px;
+  }
+  .cell.hint-contradiction {
+    background-color: rgba(217, 83, 79, 0.35);
+    outline: 2px solid rgba(217, 83, 79, 0.85);
+    outline-offset: -2px;
+  }
+  .ng-board .cell.hint-target { background-color: #f4d03f !important; }
+
+  /* In-depth views: f-new = just changed, f-pending = about to change,
+     f-sim = follows from the assumption, f-assumed = the assumed cell */
+  .ng-board .cell.filled.f-new { background-color: #2ecc71; }
+  .ng-board .cell.cross.f-new::before { color: #d9534f; font-weight: 800; }
+  .ng-board .cell.f-pending {
+    outline: 2px dashed rgba(217, 83, 79, 0.85);
+    outline-offset: -3px;
+  }
+  .ng-board .cell.cross.f-pending::before { color: #d9534f; }
+  .ng-board .cell.f-sim:not(.filled) { background-color: rgba(42, 111, 219, 0.18); }
+  .ng-board .cell.filled.f-sim { background-color: #5b8de0; }
+  .ng-board .cell.f-assumed {
+    outline: 2px solid #c0392b;
+    outline-offset: -2px;
+  }
+
+  /* Hint, Clear and Leave game each take the full width, on desktop and on mobile. */
+  .side .actions > * {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .ng-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .ng-confirm[hidden] { display: none; }
+  .ng-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .ng-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .ng-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+  .hint-menu { overflow-y: auto; }
+  .hint-rule-explain {
+    margin: 0.4rem 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+  .ng-howto {
+    margin: 0.75rem 0 0;
+    font-size: 0.85rem;
+    line-height: 1.4;
+    opacity: 0.75;
+  }
+</style>
+
+<div class="game-layout">
+  <section class="board-wrap">
+    <div class="board ng-board" id="board" role="grid" aria-label="Nonogram board" style="--rows: {{ rows }}; --cols: {{ cols }};">
+      <span class="ng-corner" aria-hidden="true"></span>
+      {% for clue in col_clues %}<span class="ng-clue ng-col" data-line="{{ rows + loop.index0 }}" aria-label="Column {{ loop.index }}: {{ clue | join(', ') if clue else 'empty' }}">{% if clue %}{% for n in clue %}<span>{{ n }}</span>{% endfor %}{% else %}<span>0</span>{% endif %}</span>{% endfor %}
+      {% for r in range(rows) %}
+        <span class="ng-clue ng-row" data-line="{{ r }}" aria-label="Row {{ r + 1 }}: {{ row_clues[r] | join(', ') if row_clues[r] else 'empty' }}">{% if row_clues[r] %}{% for n in row_clues[r] %}<span>{{ n }}</span>{% endfor %}{% else %}<span>0</span>{% endif %}</span>
+        {% for c in range(cols) %}
+        <button type="button" role="gridcell" class="cell{% if c % 5 == 4 and c != cols - 1 %} g-right{% endif %}{% if r % 5 == 4 and r != rows - 1 %} g-bottom{% endif %}"
+          data-row="{{ r }}" data-col="{{ c }}" aria-label="Row {{ r + 1 }}, column {{ c + 1 }}"></button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+
+    <div class="ng-confirm" id="clear-confirm" hidden>
+      <div class="ng-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="ng-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="status">
+      <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
+      <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
+      <a class="btn btn-ghost" href="{{ url_for('nonogram_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <p class="hint-rule-explain" id="hint-rule-explain"></p>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
+    </div>
+
+    <p class="ng-howto">Click or drag to fill squares. Click again to mark a square as empty (×), and once more to clear it.</p>
+  </aside>
+</div>
+
+<script>
+  const ROWS = {{ rows }};
+  const COLS = {{ cols }};
+  const ROW_CLUES = {{ row_clues | tojson }};
+  const COL_CLUES = {{ col_clues | tojson }};
+  // Lines are the rows followed by the columns.
+  const LINE_CLUES = [...ROW_CLUES, ...COL_CLUES];
+
+  const cells = Array.from(document.querySelectorAll('.cell'));
+  const boardEl = document.getElementById('board');
+  const boardState = window.puzzlBoardState.forPuzzle('nonogram', {{ mode | tojson }}, {{ seed | tojson }});
+  const clueEls = [];
+  document.querySelectorAll('.ng-clue').forEach(el => { clueEls[Number(el.dataset.line)] = el; });
+
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
+  let deepInDepthActive = false;
+
+  // ---- Board geometry -------------------------------------------------------
+  const lineCells = [];
+  for (let r = 0; r < ROWS; r += 1) lineCells.push(Array.from({ length: COLS }, (_, c) => r * COLS + c));
+  for (let c = 0; c < COLS; c += 1) lineCells.push(Array.from({ length: ROWS }, (_, r) => r * COLS + c));
+
+  const cellName = (index) => `R${Math.floor(index / COLS) + 1}C${(index % COLS) + 1}`;
+  const lineName = (line) => (line < ROWS ? `row ${line + 1}` : `column ${line - ROWS + 1}`);
+  const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+  const clueText = (line) => (LINE_CLUES[line].length ? LINE_CLUES[line].join(', ') : '0');
+  const squares = (n) => `${n} ${n === 1 ? 'square' : 'squares'}`;
+
+  // A step names a line like r3 (row 4) or c0 (the first column).
+  const lineIndex = (name) => {
+    const n = Number(name.slice(1));
+    if (!Number.isInteger(n) || n < 0) return null;
+    if (name[0] === 'r' && n < ROWS) return n;
+    if (name[0] === 'c' && n < COLS) return ROWS + n;
+    return null;
+  };
+
+  // ---- Board state ------------------------------------------------------------
+  // The player marks squares as "filled" or "empty" (class "filled" / "cross").
+  // A solver grid uses 0 = unknown, 1 = filled and 2 = empty.
+  const stateOf = (index) => {
+    if (cells[index].classList.contains('filled')) return 1;
+    if (cells[index].classList.contains('cross')) return 2;
+    return 0;
+  };
+  const setCell = (index, value) => {
+    cells[index].classList.remove('filled', 'cross');
+    if (value === 1) cells[index].classList.add('filled');
+    else if (value === 2) cells[index].classList.add('cross');
+  };
+
+  // Cells ruled out by hint steps. They are kept so later steps still work after a rebuild.
+  const hintEliminations = new Set();
+
+  const buildGrid = () => {
+    const grid = cells.map((_, index) => stateOf(index));
+    hintEliminations.forEach(index => { if (grid[index] === 0) grid[index] = 2; });
+    return grid;
+  };
+
+  const clearHintHighlights = () => {
+    cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'hint-contradiction'));
+  };
+
+  // The lengths of the blocks of filled squares in a line
+  const runsOf = (values) => {
+    const runs = [];
+    let run = 0;
+    values.forEach(value => {
+      if (value === 1) {
+        run += 1;
+      } else if (run > 0) {
+        runs.push(run);
+        run = 0;
+      }
+    });
+    if (run > 0) runs.push(run);
+    return runs;
+  };
+
+  const lineMatches = (line) => {
+    const runs = runsOf(lineCells[line].map(stateOf));
+    const clue = LINE_CLUES[line];
+    return runs.length === clue.length && runs.every((run, i) => run === clue[i]);
+  };
+
+  const updateClues = () => {
+    LINE_CLUES.forEach((clue, line) => {
+      const filled = lineCells[line].filter(index => stateOf(index) === 1).length;
+      const total = clue.reduce((sum, block) => sum + block, 0);
+      clueEls[line].classList.toggle('done', lineMatches(line));
+      clueEls[line].classList.toggle('over', filled > total);
+    });
+  };
+
+  const saveBoardState = () => {
+    boardState.save(cells.map((_, index) => {
+      const value = stateOf(index);
+      return value === 1 ? 'filled' : (value === 2 ? 'cross' : '');
+    }));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((state, index) => {
+      setCell(index, state === 'filled' ? 1 : (state === 'cross' ? 2 : 0));
+    });
+    updateClues();
+  };
+
+  restoreBoardState();
+
+  // ---- Solver (mirrors the rules in nonogramsolver.py) -------------------------------
+  // Works out which squares of a line are the same in every way of placing its blocks that
+  // fits the squares that are known. Returns the line with those squares set, or null
+  // if the blocks can't be placed.
+  const solveLine = (values, clue) => {
+    const size = values.length;
+    const count = clue.length;
+    const canFill = values.map(value => value !== 2);
+    const canEmpty = values.map(value => value !== 1);
+
+    // Counts of squares that can't be filled, to check if a block fits in a stretch
+    const noFill = new Array(size + 1).fill(0);
+    for (let i = 0; i < size; i += 1) noFill[i + 1] = noFill[i] + (canFill[i] ? 0 : 1);
+    const fits = (start, end) => noFill[end] - noFill[start] === 0;
+
+    // before[j][i]: the first j blocks fit in the first i squares
+    const before = Array.from({ length: count + 1 }, () => new Array(size + 1).fill(false));
+    before[0][0] = true;
+    for (let i = 1; i <= size; i += 1) before[0][i] = before[0][i - 1] && canEmpty[i - 1];
+
+    for (let j = 1; j <= count; j += 1) {
+      const length = clue[j - 1];
+      for (let i = 1; i <= size; i += 1) {
+        let ok = before[j][i - 1] && canEmpty[i - 1];
+        if (!ok) {
+          const start = i - length;
+          if (start >= 0 && fits(start, i)) {
+            ok = start === 0 ? before[j - 1][0] : (canEmpty[start - 1] && before[j - 1][start - 1]);
+          }
+        }
+        before[j][i] = ok;
+      }
+    }
+
+    // after[j][i]: the blocks from the j-th on (counting from 1) fit in the squares from i
+    const after = Array.from({ length: count + 2 }, () => new Array(size + 2).fill(false));
+    after[count + 1][size] = true;
+    for (let i = size - 1; i >= 0; i -= 1) after[count + 1][i] = after[count + 1][i + 1] && canEmpty[i];
+
+    for (let j = count; j >= 1; j -= 1) {
+      const length = clue[j - 1];
+      for (let i = size - 1; i >= 0; i -= 1) {
+        let ok = canEmpty[i] && after[j][i + 1];
+        if (!ok) {
+          const end = i + length;
+          if (end <= size && fits(i, end)) {
+            ok = end === size ? after[j + 1][size] : (canEmpty[end] && after[j + 1][end + 1]);
+          }
+        }
+        after[j][i] = ok;
+      }
+    }
+
+    if (!before[count][size]) return null;
+
+    const willFill = new Array(size).fill(false);
+    const willEmpty = new Array(size).fill(false);
+
+    for (let j = 1; j <= count; j += 1) {
+      const length = clue[j - 1];
+      for (let start = 0; start <= size - length; start += 1) {
+        const end = start + length;
+        if (!fits(start, end)) continue;
+
+        const left = start === 0 ? before[j - 1][0] : (canEmpty[start - 1] && before[j - 1][start - 1]);
+        if (!left) continue;
+        const right = end === size ? after[j + 1][size] : (canEmpty[end] && after[j + 1][end + 1]);
+        if (!right) continue;
+
+        for (let i = start; i < end; i += 1) willFill[i] = true;
+      }
+    }
+
+    for (let i = 0; i < size; i += 1) {
+      if (!canEmpty[i]) continue;
+      for (let j = 0; j <= count; j += 1) {
+        if (before[j][i] && after[j + 1][i + 1]) {
+          willEmpty[i] = true;
+          break;
+        }
+      }
+    }
+
+    return values.map((value, i) => {
+      if (value !== 0) return value;
+      if (willFill[i] && !willEmpty[i]) return 1;
+      if (willEmpty[i] && !willFill[i]) return 2;
+      return 0;
+    });
+  };
+
+  const lineValues = (grid, line) => lineCells[line].map(cell => grid[cell]);
+
+  // A contradiction is a line where the blocks can't be placed.
+  const findContradiction = (grid) => {
+    for (let line = 0; line < LINE_CLUES.length; line += 1) {
+      if (solveLine(lineValues(grid, line), LINE_CLUES[line]) === null) return { line };
+    }
+    return null;
+  };
+
+  // What a rule can tell about the unknown squares of a line, as [cell, 1 or 2] pairs
+  const ruleChanges = (grid, rule, line) => {
+    const lineList = lineCells[line];
+    const clue = LINE_CLUES[line];
+    const size = lineList.length;
+    const values = lineValues(grid, line);
+    if (!values.includes(0)) return [];
+
+    const changes = new Map();
+
+    if (rule === 'e') {
+      if (clue.length === 0) values.forEach((value, i) => { if (value === 0) changes.set(lineList[i], 2); });
+    } else if (rule === 'f') {
+      if (clue.length && clue.reduce((a, b) => a + b, 0) + clue.length - 1 === size) {
+        const result = solveLine(new Array(size).fill(0), clue);
+        values.forEach((value, i) => { if (value === 0 && result[i] !== 0) changes.set(lineList[i], result[i]); });
+      }
+    } else if (rule === 'o') {
+      if (clue.length) {
+        const result = solveLine(new Array(size).fill(0), clue);
+        values.forEach((value, i) => { if (value === 0 && result[i] === 1) changes.set(lineList[i], 1); });
+      }
+    } else if (rule === 'm') {
+      if (clue.length) {
+        const longest = Math.max(...clue);
+        let i = 0;
+        while (i < size) {
+          if (values[i] !== 1) {
+            i += 1;
+            continue;
+          }
+          let j = i;
+          while (j < size && values[j] === 1) j += 1;
+          if (j - i === longest) {
+            if (i > 0 && values[i - 1] === 0) changes.set(lineList[i - 1], 2);
+            if (j < size && values[j] === 0) changes.set(lineList[j], 2);
+          }
+          i = j;
+        }
+      }
+    } else if (rule === 'g') {
+      if (clue.length) {
+        const shortest = Math.min(...clue);
+        let i = 0;
+        while (i < size) {
+          if (values[i] === 2) {
+            i += 1;
+            continue;
+          }
+          let j = i;
+          while (j < size && values[j] !== 2) j += 1;
+          if (j - i < shortest && !values.slice(i, j).includes(1)) {
+            for (let k = i; k < j; k += 1) if (values[k] === 0) changes.set(lineList[k], 2);
+          }
+          i = j;
+        }
+      }
+    } else if (rule === 'b') {
+      if (clue.length) {
+        if (values[0] === 1) {
+          for (let k = 0; k < clue[0]; k += 1) if (values[k] === 0) changes.set(lineList[k], 1);
+          if (clue[0] < size && values[clue[0]] === 0) changes.set(lineList[clue[0]], 2);
+        }
+        const last = clue[clue.length - 1];
+        if (values[size - 1] === 1) {
+          for (let k = 0; k < last; k += 1) if (values[size - 1 - k] === 0) changes.set(lineList[size - 1 - k], 1);
+          if (last < size && values[size - 1 - last] === 0) changes.set(lineList[size - 1 - last], 2);
+        }
+      }
+    } else if (rule === 'l') {
+      const result = solveLine(values, clue);
+      if (result !== null) values.forEach((value, i) => { if (value === 0 && result[i] !== 0) changes.set(lineList[i], result[i]); });
+    }
+
+    return [...changes.entries()];
+  };
+
+  const applyChanges = (grid, changes) => {
+    changes.forEach(([cell, value]) => { if (grid[cell] === 0) grid[cell] = value; });
+  };
+
+  // What a rule does, in words. `grid` is the grid before the rule is applied.
+  const describeRule = (grid, rule, line) => {
+    const lineList = lineCells[line];
+    const clue = LINE_CLUES[line];
+    const size = lineList.length;
+    const name = capitalize(lineName(line));
+    const values = lineValues(grid, line);
+    const changes = ruleChanges(grid, rule, line);
+    const fillCount = changes.filter(([, value]) => value === 1).length;
+    const emptyCount = changes.length - fillCount;
+    const changedCells = changes.map(([cell]) => cell);
+
+    if (rule === 'e') {
+      return {
+        title: 'Empty line',
+        relevant: lineList,
+        text: `${name} has the clue 0, so it has no filled squares. Every square in it is empty.`
+      };
+    }
+
+    if (rule === 'f') {
+      const used = clue.reduce((a, b) => a + b, 0) + clue.length - 1;
+      return {
+        title: 'The blocks fill the line',
+        relevant: lineList,
+        text: `The blocks of ${lineName(line)} (${clueText(line)}) and the single empty squares between them take up ${used} squares, which is the whole line. `
+          + 'So there is only one way to place them.'
+      };
+    }
+
+    if (rule === 'o') {
+      const used = clue.reduce((a, b) => a + b, 0) + clue.length - 1;
+      const slack = size - used;
+      return {
+        title: 'Overlap',
+        relevant: lineList,
+        text: `The blocks of ${lineName(line)} (${clueText(line)}) take up ${used} of its ${size} squares, so they can slide ${squares(slack)}. `
+          + `Pushing every block as far to the start as it goes, and then as far to the end, ${fillCount === 1 ? 'one square is' : `${fillCount} squares are`} in the same block both times. `
+          + `${fillCount === 1 ? 'It is' : 'They are'} filled.`
+      };
+    }
+
+    if (rule === 'm') {
+      const longest = Math.max(...clue);
+      const relevant = [];
+      let i = 0;
+      while (i < size) {
+        if (values[i] !== 1) {
+          i += 1;
+          continue;
+        }
+        let j = i;
+        while (j < size && values[j] === 1) j += 1;
+        if (j - i === longest) for (let k = i; k < j; k += 1) relevant.push(lineList[k]);
+        i = j;
+      }
+      return {
+        title: 'Complete block',
+        relevant: relevant.length ? relevant : lineList,
+        text: `${name} has a run of ${longest} filled squares, which is as long as its longest block (${longest}). `
+          + `It can't get any longer, so it is a whole block, and the ${changes.length === 1 ? 'square' : 'squares'} next to it can't be filled.`
+      };
+    }
+
+    if (rule === 'g') {
+      const shortest = Math.min(...clue);
+      return {
+        title: 'No room for a block',
+        relevant: changedCells.length ? changedCells : lineList,
+        text: `In ${lineName(line)}, the highlighted ${squares(changedCells.length)} are in a space between empty squares (or the edge) that is shorter than the shortest block (${shortest}). `
+          + 'No block fits there, so they are empty.'
+      };
+    }
+
+    if (rule === 'b') {
+      const parts = [];
+      const relevant = [];
+      if (values[0] === 1) {
+        parts.push(`The first square is filled, so the first block (${clue[0]}) has to start there`);
+        for (let k = 0; k < clue[0]; k += 1) relevant.push(lineList[k]);
+      }
+      if (values[size - 1] === 1) {
+        const last = clue[clue.length - 1];
+        parts.push(`The last square is filled, so the last block (${last}) has to end there`);
+        for (let k = 0; k < last; k += 1) relevant.push(lineList[size - 1 - k]);
+      }
+      return {
+        title: 'Block at the edge',
+        relevant: relevant.length ? relevant : lineList,
+        text: `${name}: ${parts.join('. ')}. So the squares of ${parts.length === 1 ? 'that block are' : 'those blocks are'} filled, and the square after ${parts.length === 1 ? 'it' : 'each'} is empty.`
+      };
+    }
+
+    if (rule === 'l') {
+      const what = [];
+      if (fillCount) what.push(`${squares(fillCount)} ${fillCount === 1 ? 'is' : 'are'} filled`);
+      if (emptyCount) what.push(`${squares(emptyCount)} ${emptyCount === 1 ? 'is' : 'are'} empty`);
+      return {
+        title: 'Same in every arrangement',
+        relevant: lineList,
+        text: `Look at every way to place the blocks of ${lineName(line)} (${clueText(line)}) so that they fit the squares that are already marked. `
+          + `In all of them ${what.join(' and ')}, so ${changes.length === 1 ? 'that square is' : 'those squares are'} known.`
+      };
+    }
+
+    return { title: rule, relevant: [], text: 'A further deduction is applied.' };
+  };
+
+  const describeContradiction = (found) => ({
+    cells: lineCells[found.line],
+    text: `Contradiction: the blocks of ${lineName(found.line)} (${clueText(found.line)}) can't be placed in the squares that are left.`
+  });
+
+  // ---- Input ------------------------------------------------------------------
+  const isSolved = () => LINE_CLUES.every((_, line) => lineMatches(line));
+
+  const submitCompletion = async () => {
+    if (completionSubmitted || !isSolved()) return;
+
+    const solution = cells.map((_, index) => (stateOf(index) === 1 ? '1' : '0')).join('');
+
+    try {
+      const response = await fetch("{{ url_for('nonogram_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        window.puzzlDaily.complete("nonogram", "{{ daily_date }}");
+        showHintMenu('Puzzle completed!');
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
+
+  const refresh = () => {
+    updateClues();
+    saveBoardState();
+    submitCompletion();
+  };
+
+  // Clicking a square cycles it: empty -> filled -> marked empty (×) -> empty.
+  // With the other mouse button it goes between empty and marked empty.
+  const nextValue = (value, secondary) => {
+    if (secondary) return value === 2 ? 0 : 2;
+    if (value === 0) return 1;
+    if (value === 1) return 2;
+    return 0;
+  };
+
+  // Pressing on a square starts painting: dragging over other squares gives them the same value.
+  // Squares that already have something are left alone, unless the drag is clearing squares.
+  let painting = null;
+  let paintLast = -1;
+  let paintedAny = false;
+
+  const cellFromPoint = (x, y) => {
+    const element = document.elementFromPoint(x, y);
+    const cell = element && element.closest ? element.closest('.cell') : null;
+    return cell ? cells.indexOf(cell) : -1;
+  };
+
+  boardEl.addEventListener('pointerdown', (event) => {
+    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0) return;
+
+    event.preventDefault();
+    clearHintHighlights();
+    painting = nextValue(stateOf(index), event.button === 2);
+    paintLast = index;
+    paintedAny = true;
+    setCell(index, painting);
+  });
+
+  boardEl.addEventListener('pointermove', (event) => {
+    if (painting === null) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0 || index === paintLast) return;
+
+    paintLast = index;
+    const current = stateOf(index);
+    if (current === painting) return;
+    if (painting !== 0 && current !== 0) return;
+    setCell(index, painting);
+  });
+
+  const endPainting = () => {
+    if (painting === null) return;
+    painting = null;
+    paintLast = -1;
+    if (paintedAny) refresh();
+    paintedAny = false;
+  };
+  window.addEventListener('pointerup', endPainting);
+  window.addEventListener('pointercancel', endPainting);
+  boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  // Keyboard presses on a square arrive as clicks without a pointer.
+  cells.forEach((cell, index) => {
+    cell.addEventListener('click', (event) => {
+      if (event.detail !== 0 || deepInDepthActive) return;
+      clearHintHighlights();
+      setCell(index, nextValue(stateOf(index), false));
+      refresh();
+    });
+  });
+
+  updateClues();
+
+  // ---- Hint UI ----------------------------------------------------------------
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const hintRuleExplain = document.getElementById('hint-rule-explain');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const anchor = document.querySelector('.actions');
+      const gameLayout = document.querySelector('.game-layout');
+      const anchorRect = anchor.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${anchorRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${anchorRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${anchorRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${Math.max(anchorRect.height, 200)}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  let deepRecords = [];
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  const FRAME_CLASSES = ['filled', 'cross', 'f-new', 'f-pending', 'f-sim', 'f-assumed', 'hint-target'];
+
+  // Puts the board back the way it was before the in-depth view replaced it with the solver's state.
+  const closeInDepth = () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        cell.classList.remove(...FRAME_CLASSES);
+        setCell(index, deepBaselineBoard[index]);
+      });
+      deepBaselineBoard = null;
+      updateClues();
+    }
+
+    cells.forEach(cell => cell.classList.remove('hint-relevant', 'hint-contradiction'));
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
+  };
+
+  hintClose.addEventListener('click', () => {
+    closeInDepth();
+    clearHintHighlights();
+    hintMenu.hidden = true;
+  });
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    showHintMenu('Loading hint…');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('nonogram_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      showHintMenu('Could not load a hint.');
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  // Every in-depth view is a "frame": a full solver grid, the cells that just changed (or are about to),
+  // and the cells the explanation talks about.
+  const diffCells = (previous, next) => {
+    const changed = [];
+    next.forEach((state, index) => { if (state !== previous[index]) changed.push(index); });
+    return changed;
+  };
+
+  const frameFromRecord = (record, viewIndex) => {
+    const marks = {};
+    record.changes.forEach(index => { marks[index] = viewIndex === 0 ? 'pending' : 'new'; });
+    return {
+      title: record.title,
+      label: viewIndex === 0 ? 'Before' : 'After',
+      explanation: record.explanation || '',
+      relevant: record.relevant || [],
+      contradiction: [],
+      state: viewIndex === 0 ? record.before : record.after,
+      marks
+    };
+  };
+
+  const renderFrame = (frame) => {
+    hintRuleTitle.textContent = frame.title;
+    hintRuleExplain.textContent = frame.explanation || '';
+
+    const relevant = new Set(frame.relevant || []);
+    const contradiction = new Set(frame.contradiction || []);
+
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('hint-relevant', relevant.has(index) && !contradiction.has(index));
+      cell.classList.toggle('hint-contradiction', contradiction.has(index));
+
+      cell.classList.remove(...FRAME_CLASSES, 'hint-wrong');
+      const state = frame.state[index];
+      if (state === 1) cell.classList.add('filled');
+      else if (state === 2) cell.classList.add('cross');
+
+      const mark = frame.marks && frame.marks[index];
+      if (mark === 'new') cell.classList.add('f-new');
+      else if (mark === 'pending') cell.classList.add('f-pending');
+
+      if (frame.assumed === index) cell.classList.add('f-assumed');
+      else if (frame.simBase && state !== frame.simBase[index]) cell.classList.add('f-sim');
+      if (frame.target === index) cell.classList.add('hint-target');
+    });
+  };
+
+  const showTimelineState = () => {
+    const frame = deepTimeline[deepTimelineIndex];
+    renderFrame(frame);
+    candidateStateLabel.textContent = deepTimeline.length > 2
+      ? `${frame.label} · ${deepTimelineIndex + 1}/${deepTimeline.length}`
+      : frame.label;
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+  };
+
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+    clearHintHighlights();
+
+    deepBaselineBoard = cells.map((_, index) => stateOf(index));
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      if (record.frames) {
+        record.frames.forEach(frame => deepTimeline.push(frame));
+      } else {
+        deepTimeline.push(frameFromRecord(record, 0));
+        deepTimeline.push(frameFromRecord(record, 1));
+      }
+    });
+
+    deepTimelineIndex = 0;
+    hintInDepth.hidden = false;
+    hintDeep.hidden = true;
+    showTimelineState();
+  };
+
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      showTimelineState();
+    }
+  });
+  candidateNext.addEventListener('click', () => {
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      showTimelineState();
+    }
+  });
+
+  // ---- Search rule: proof by contradiction -------------------------------------
+  // s(cell,value,rule,line,rule,line,...): assuming `cell` is filled (value 1) or empty (value 0)
+  // and then applying the listed rules leads to a contradiction, so it has to be the other way around.
+  const parseSearchStep = (step) => {
+    const inner = /^s\((.*)\)$/.exec(step);
+    if (!inner) return null;
+
+    const tokens = inner[1].split(',');
+    const cell = Number(tokens[0]);
+    const assumed = tokens[1] === '1' ? 1 : (tokens[1] === '0' ? 2 : null);
+    if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length || assumed === null) return null;
+
+    const subSteps = [];
+    for (let i = 2; i + 1 < tokens.length; i += 2) {
+      const line = lineIndex(tokens[i + 1]);
+      if (!/^[a-z]$/.test(tokens[i]) || line === null) return null;
+      subSteps.push({ rule: tokens[i], line });
+    }
+    return { cell, assumed, subSteps };
+  };
+
+  // `grid` is the current grid. Returns null for a step that can't be read, { noop: true } when there
+  // is nothing to do, or { fill: cell } / { empty: cell } for what the contradiction proves.
+  const applySearchRule = (step, grid) => {
+    const parsed = parseSearchStep(step);
+    if (!parsed) return null;
+
+    const { cell, assumed, subSteps } = parsed;
+    const proves = 3 - assumed;
+    const name = cellName(cell);
+    const assumedText = assumed === 1 ? 'is filled' : 'is empty';
+
+    if (grid[cell] !== 0) return { noop: true };
+
+    const title = `Contradiction search: can ${name} be ${assumed === 1 ? 'filled' : 'empty'}?`;
+    const base = [...grid];
+    const st = [...grid];
+    const frames = [];
+
+    const snapshot = (label, explanation, extra) => {
+      frames.push({
+        title,
+        label,
+        explanation,
+        relevant: [],
+        contradiction: [],
+        marks: {},
+        assumed: cell,
+        simBase: base,
+        state: [...st],
+        ...extra
+      });
+    };
+    const marksFor = (previous) => {
+      const marks = {};
+      diffCells(previous, st).forEach(index => { if (index !== cell) marks[index] = 'new'; });
+      return marks;
+    };
+
+    // 1. Assume it.
+    const beforeAssume = [...st];
+    st[cell] = assumed;
+    snapshot(
+      'Assume',
+      `Suppose ${name} ${assumedText}. Let's see what follows.`,
+      { relevant: [cell], marks: marksFor(beforeAssume) }
+    );
+
+    // 2. Follow the deductions until something breaks.
+    let found = findContradiction(st);
+    for (let k = 0; !found && k < subSteps.length; k += 1) {
+      const { rule, line } = subSteps[k];
+      const description = describeRule(st, rule, line);
+      const before = [...st];
+      applyChanges(st, ruleChanges(st, rule, line));
+
+      snapshot(
+        `Step ${k + 1}`,
+        `Step ${k + 1} (${description.title.toLowerCase()}): ${description.text}`,
+        { relevant: description.relevant, marks: marksFor(before) }
+      );
+      found = findContradiction(st);
+    }
+
+    // 3. Show the contradiction.
+    if (found) {
+      const info = describeContradiction(found);
+      snapshot(
+        'Contradiction',
+        `${info.text} So ${name} ${assumed === 1 ? "can't be filled" : 'must be filled'}.`,
+        { contradiction: info.cells }
+      );
+    }
+
+    // 4. Conclusion on the real board.
+    const conclusionState = [...grid];
+    if (proves === 2) conclusionState[cell] = 2;
+    frames.push({
+      title,
+      label: 'Conclusion',
+      explanation: proves === 2
+        ? `Assuming ${name} is filled leads to a contradiction, so ${name} is empty.`
+        : `Assuming ${name} is empty leads to a contradiction, so ${name} must be filled.`,
+      relevant: [cell],
+      contradiction: [],
+      marks: proves === 2 ? { [cell]: 'new' } : {},
+      state: conclusionState,
+      target: proves === 1 ? cell : null
+    });
+
+    deepRecords.push({ title, explanation: '', relevant: [cell], frames, changes: [cell] });
+
+    if (proves === 2) {
+      grid[cell] = 2;
+      hintEliminations.add(cell);
+      return { empty: cell };
+    }
+    return { fill: cell };
+  };
+
+  // ---- Hint button ----------------------------------------------------------------
+  const placeHintFills = (placements, message, relevant) => {
+    placements.forEach(index => setCell(index, 1));
+
+    updateClues();
+    saveBoardState();
+    (relevant || []).forEach(index => { if (!placements.includes(index)) cells[index].classList.add('hint-relevant'); });
+    placements.forEach(index => cells[index].classList.add('hint-target'));
+
+    deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+    deepRecords = [];
+    showHintMenu(message);
+    if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    submitCompletion();
+  };
+
+  // Goes through the steps from the next one on, until one fills squares that aren't filled yet.
+  // Steps that only rule squares out are kept, so they can be explained along with that hint.
+  const findHint = (data) => {
+    deepRecords = [];
+    const grid = buildGrid();
+
+    while (nextStepIndex < data.steps.length) {
+      const step = data.steps[nextStepIndex];
+      nextStepIndex += 1;
+
+      if (step[0] === 's') {
+        const result = applySearchRule(step, grid);
+        if (!result) continue;
+        if (result.fill !== undefined) {
+          placeHintFills(
+            [result.fill],
+            `Assuming ${cellName(result.fill)} is empty leads to a contradiction, so it must be filled.`,
+            []
+          );
+          return true;
+        }
+        continue;
+      }
+
+      const match = /^([a-z])\(([rc]\d+)\)$/.exec(step);
+      if (!match) continue;
+      const rule = match[1];
+      const line = lineIndex(match[2]);
+      if (line === null) continue;
+
+      const description = describeRule(grid, rule, line);
+      const before = [...grid];
+      const changes = ruleChanges(grid, rule, line);
+      const fills = changes.filter(([, value]) => value === 1);
+      const empties = changes.filter(([, value]) => value === 2);
+
+      empties.forEach(([cell]) => {
+        grid[cell] = 2;
+        hintEliminations.add(cell);
+      });
+
+      if (fills.length > 0) {
+        // This step fills squares, so it is the hint.
+        placeHintFills(fills.map(([cell]) => cell), description.text, description.relevant);
+        return true;
+      }
+
+      if (empties.length > 0) {
+        deepRecords.push({
+          title: description.title,
+          explanation: description.text,
+          relevant: description.relevant,
+          before,
+          after: [...grid],
+          changes: empties.map(([cell]) => cell)
+        });
+      }
+    }
+
+    return false;
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      clearHintHighlights();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      const incorrect = [];
+      cells.forEach((cell, index) => {
+        const row = Math.floor(index / COLS);
+        const col = index % COLS;
+        const shouldBeFilled = data.solution[row][col] === 1;
+        const value = stateOf(index);
+        if ((value === 1 && !shouldBeFilled) || (value === 2 && shouldBeFilled)) {
+          cell.classList.add('hint-wrong');
+          incorrect.push(`row ${row + 1}, column ${col + 1}`);
+        }
+      });
+
+      if (incorrect.length) {
+        showHintMenu(`Incorrect marks: ${incorrect.join('; ')}.`);
+        return;
+      }
+
+      // If squares the steps relied on were cleared, going through the steps again from the start finds them.
+      const startedAt = nextStepIndex;
+      let found = findHint(data);
+      if (!found && startedAt > 0 && !isSolved()) {
+        nextStepIndex = 0;
+        found = findHint(data);
+      }
+      if (found) return;
+
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the squares on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some((_, index) => stateOf(index) !== 0);
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('filled', 'cross'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    hintMenu.hidden = true;
+    updateClues();
+    boardState.clear();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+</script>
+{% endblock %}
