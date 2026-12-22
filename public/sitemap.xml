@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
+
+  <url>
+       <loc>https://puzzl.online/</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>1.0000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/login</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/register</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/sudoku</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/suguru</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/tentsandtrees</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/kdoku</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/nonogram</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/game/queens</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.8000</priority>
+  </url>
+  <url>
+       <loc>https://puzzl.online/forgot-password</loc>
+       <lastmod>2026-12-22T22:25:49+00:00</lastmod>
+       <priority>0.6400</priority>
+  </url>
+</urlset>
