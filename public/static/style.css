@@ -109,6 +109,14 @@ a { color: var(--teal); }
 @media (max-width: 40rem) { .level { grid-template-columns: 1fr auto; } .level-blurb { grid-column: 1 / -1; grid-row: 2; } }
 
 /* In-game */
+.board-wrap,
+.board,
+.board .cell {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
 .game-layout { position: relative; display: grid; grid-template-columns: minmax(0, 36rem) 1fr; gap: 2rem; align-items: start; }
 @media (max-width: 54rem) {
   .game-layout { display: flex; flex-direction: column; gap: .75rem; }
