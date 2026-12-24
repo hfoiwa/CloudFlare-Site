@@ -142,21 +142,6 @@
     line-height: 1.4;
     opacity: 0.75;
   }
-
-  .ng-mark-tools {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.6rem;
-  }
-  .ng-mark-tools .btn {
-    width: 100%;
-    min-height: 3rem;
-    padding: 0.55rem;
-    font-size: 1.35rem;
-    line-height: 1;
-  }
-  .ng-mark-tools .btn[aria-pressed="true"] { background: var(--accent); }
 </style>
 
 <div class="game-layout">
@@ -191,10 +176,6 @@
     </div>
 
     <div class="actions">
-      <div class="ng-mark-tools" role="group" aria-label="Marking tool">
-        <button type="button" class="btn btn-ghost" id="ng-tool-fill" aria-pressed="true" aria-label="Place square" title="Place square"><span aria-hidden="true">■</span></button>
-        <button type="button" class="btn btn-ghost" id="ng-tool-cross" aria-pressed="false" aria-label="Mark empty" title="Mark empty"><span aria-hidden="true">×</span></button>
-      </div>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <button type="button" class="btn btn-ghost" id="clear">Clear</button>
       <a class="btn btn-ghost" href="{{ url_for('nonogram_menu') }}">Leave game</a>
@@ -215,7 +196,7 @@
       <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
     </div>
 
-    <p class="ng-howto">Left-click or drag to use the selected tool. Right-click or drag to use the other tool.</p>
+    <p class="ng-howto">Click or drag to fill squares. Click again to mark a square as empty (×), and once more to clear it.</p>
   </aside>
 </div>
 
@@ -670,22 +651,8 @@
     return 0;
   };
 
-  // Pressing on a square starts a drag operation.
-  // Left-drag from filled squares erases fills; right-drag from filled squares marks empties,
-  // and can replace filled squares with cross markers.
-  let selectedTool = 1;
-  const fillTool = document.getElementById('ng-tool-fill');
-  const crossTool = document.getElementById('ng-tool-cross');
-
-  const selectTool = (value) => {
-    selectedTool = value;
-    fillTool.setAttribute('aria-pressed', String(value === 1));
-    crossTool.setAttribute('aria-pressed', String(value === 2));
-  };
-
-  fillTool.addEventListener('click', () => selectTool(1));
-  crossTool.addEventListener('click', () => selectTool(2));
-
+  // Pressing on a square starts painting: dragging over other squares gives them the same value.
+  // Squares that already have something are left alone, unless the drag is clearing squares.
   let painting = null;
   let paintLast = -1;
   let paintedAny = false;
@@ -703,21 +670,10 @@
 
     event.preventDefault();
     clearHintHighlights();
-
-    const value = event.button === 2
-      ? (selectedTool === 1 ? 2 : 1)
-      : selectedTool;
-    const startValue = stateOf(index);
-
-    if (startValue === value) {
-      painting = { mode: 'erase', value: startValue };
-      setCell(index, 0);
-    } else {
-      painting = { mode: 'place', value };
-      setCell(index, value);
-    }
+    painting = nextValue(stateOf(index), event.button === 2);
     paintLast = index;
     paintedAny = true;
+    setCell(index, painting);
   });
 
   boardEl.addEventListener('pointermove', (event) => {
@@ -726,11 +682,10 @@
     if (index < 0 || index === paintLast) return;
 
     paintLast = index;
-    if (painting.mode === 'erase') {
-      if (stateOf(index) === painting.value) setCell(index, 0);
-    } else if (stateOf(index) !== painting.value) {
-      setCell(index, painting.value);
-    }
+    const current = stateOf(index);
+    if (current === painting) return;
+    if (painting !== 0 && current !== 0) return;
+    setCell(index, painting);
   });
 
   const endPainting = () => {
@@ -744,12 +699,12 @@
   window.addEventListener('pointercancel', endPainting);
   boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
 
-  // Keyboard and assistive-tech clicks use the selected tool.
+  // Keyboard presses on a square arrive as clicks without a pointer.
   cells.forEach((cell, index) => {
     cell.addEventListener('click', (event) => {
       if (event.detail !== 0 || deepInDepthActive) return;
       clearHintHighlights();
-      setCell(index, selectedTool);
+      setCell(index, nextValue(stateOf(index), false));
       refresh();
     });
   });

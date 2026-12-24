@@ -14,7 +14,6 @@
     border-radius: 0;
     padding: 0;
     min-width: 0;
-    touch-action: none;
   }
 
   /* Region colors: a translucent tint layered over whatever the cell state paints. */
@@ -99,22 +98,6 @@
     outline-offset: -2px;
   }
 
-  /* Queen and empty-mark tools */
-  .q-mark-tools {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.6rem;
-  }
-  .q-mark-tools .btn {
-    width: 100%;
-    min-height: 3rem;
-    padding: 0.55rem;
-    font-size: 1.35rem;
-    line-height: 1;
-  }
-  .q-mark-tools .btn[aria-pressed="true"] { background: var(--accent); }
-
   /* Confirmation popup over the board */
   .board-wrap { position: relative; }
   .board-confirm {
@@ -185,10 +168,6 @@
     </div>
 
     <div class="actions">
-      <div class="q-mark-tools" role="group" aria-label="Marking tool">
-        <button type="button" class="btn btn-ghost" id="q-tool-queen" aria-pressed="true" aria-label="Place queen" title="Place queen"><span aria-hidden="true">♛</span></button>
-        <button type="button" class="btn btn-ghost" id="q-tool-marked" aria-pressed="false" aria-label="Mark empty" title="Mark empty"><span aria-hidden="true">×</span></button>
-      </div>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <button type="button" class="btn btn-ghost" id="clear">Clear</button>
       <a class="btn btn-ghost" href="{{ url_for('queens_menu') }}">Leave game</a>
@@ -651,112 +630,24 @@
     submitCompletion();
   };
 
-  // Left/right controls choose queen or empty-marker placement.
-  // Queen placement is click-only; dragging only paints/removes empty marks.
-  let selectedTool = 'queen';
-  const queenTool = document.getElementById('q-tool-queen');
-  const markedTool = document.getElementById('q-tool-marked');
-
-  const selectTool = (tool) => {
-    selectedTool = tool;
-    queenTool.setAttribute('aria-pressed', String(tool === 'queen'));
-    markedTool.setAttribute('aria-pressed', String(tool === 'marked'));
-  };
-
-  queenTool.addEventListener('click', () => selectTool('queen'));
-  markedTool.addEventListener('click', () => selectTool('marked'));
-
-  const cellFromPoint = (x, y) => {
-    const element = document.elementFromPoint(x, y);
-    const cell = element && element.closest ? element.closest('.cell') : null;
-    return cell ? cells.indexOf(cell) : -1;
-  };
-
-  const applyMark = (index, tool) => {
+  // Clicking a square cycles it: empty -> no queen (×) -> queen -> empty.
+  const cycleCell = (index) => {
     if (deepInDepthActive) return;
+
     const cell = cells[index];
     clearHintHighlights();
-
-    if (tool === 'queen') {
-      if (cell.classList.contains('queen')) {
-        cell.classList.remove('queen');
-      } else {
-        cell.classList.remove('marked');
-        cell.classList.add('queen');
-      }
+    if (cell.classList.contains('queen')) {
+      cell.classList.remove('queen');
+    } else if (cell.classList.contains('marked')) {
+      cell.classList.remove('marked');
+      cell.classList.add('queen');
     } else {
-      if (cell.classList.contains('marked')) {
-        cell.classList.remove('marked');
-      } else {
-        cell.classList.remove('queen');
-        cell.classList.add('marked');
-      }
+      cell.classList.add('marked');
     }
     refresh();
   };
 
-  let paintingMarked = null;
-  let markedPaintLast = -1;
-
-  board.addEventListener('pointerdown', (event) => {
-    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
-    const index = cellFromPoint(event.clientX, event.clientY);
-    if (index < 0) return;
-
-    event.preventDefault();
-    const tool = event.button === 2
-      ? (selectedTool === 'queen' ? 'marked' : 'queen')
-      : selectedTool;
-
-    if (tool === 'queen') {
-      applyMark(index, 'queen');
-      return;
-    }
-
-    const cell = cells[index];
-    clearHintHighlights();
-    if (cell.classList.contains('marked')) {
-      paintingMarked = 'erase';
-      cell.classList.remove('marked');
-    } else {
-      paintingMarked = 'place';
-      cell.classList.remove('queen');
-      cell.classList.add('marked');
-    }
-    markedPaintLast = index;
-  });
-
-  board.addEventListener('pointermove', (event) => {
-    if (paintingMarked === null) return;
-    const index = cellFromPoint(event.clientX, event.clientY);
-    if (index < 0 || index === markedPaintLast) return;
-
-    markedPaintLast = index;
-    const cell = cells[index];
-    if (paintingMarked === 'erase') {
-      cell.classList.remove('marked');
-    } else {
-      cell.classList.remove('queen');
-      cell.classList.add('marked');
-    }
-  });
-
-  const endMarkedPainting = () => {
-    if (paintingMarked === null) return;
-    paintingMarked = null;
-    markedPaintLast = -1;
-    refresh();
-  };
-
-  window.addEventListener('pointerup', endMarkedPainting);
-  window.addEventListener('pointercancel', endMarkedPainting);
-  board.addEventListener('contextmenu', (event) => event.preventDefault());
-
-  // Keyboard and assistive-tech clicks use the selected tool.
-  cells.forEach((cell, index) => cell.addEventListener('click', (event) => {
-    if (event.detail !== 0) return;
-    applyMark(index, selectedTool);
-  }));
+  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
 
   restoreBoardState();
   updateConflicts();
@@ -1140,33 +1031,123 @@
         if (step[0] === 's') {
           const result = applySearchRule(step, grid);
           if (!result) continue;
+          if (result.skippedPlacement) deepRecords = [];
           if (result.queen !== undefined) {
-            cells[result.queen].classList.add('queen');
-            cells[result.queen].classList.remove('marked');
-            lastHintPlaced.add(result.queen);
-          } else if (result.mark !== undefined) {
-            cells[result.mark].classList.add('marked');
-            cells[result.mark].classList.remove('queen');
-            lastHintPlaced.add(result.mark);
+            placeHintQueens(
+              [result.queen],
+              `Assuming ${cellName(result.queen)} has no queen leads to a contradiction, so it must have a queen.`,
+              []
+            );
+            return;
           }
-        } else {
-          const before = cells.map(cell => cell.classList.contains('queen') ? '1' : '0');
-          applyChanges(grid, ruleChanges(grid, step[0], step.slice(1)));
-          const after = cells.map(cell => cell.classList.contains('queen') ? '1' : '0');
-          deepRecords.push({ title: '', explanation: '', relevant: [], changes: diffCells(before, after) });
+          continue;
+        }
+
+        const match = /^([a-z])\(([\d,]*)\)$/.exec(step);
+        if (!match) continue;
+        const rule = match[1];
+        const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+
+        const description = describeRule(grid, rule, args);
+        const before = [...grid];
+        const changes = ruleChanges(grid, rule, args);
+
+        if (rule === 'o') {
+          const target = args[1];
+          if (grid[target] === '1') {
+            // The queen of this step is already on the board: earlier steps no longer matter.
+            deepRecords = [];
+            continue;
+          }
+          placeHintQueens([target], description.text, description.relevant);
+          return;
+        }
+
+        const ruledOut = [];
+        changes.forEach(([cell, state]) => {
+          if (state === '2' && grid[cell] === '0') {
+            grid[cell] = '2';
+            hintEliminations.add(cell);
+            ruledOut.push(cell);
+          }
+        });
+
+        if (ruledOut.length > 0) {
+          deepRecords.push({
+            title: description.title,
+            explanation: description.text,
+            relevant: description.relevant,
+            before,
+            after: [...grid],
+            changes: ruledOut
+          });
         }
       }
 
-      const finalGrid = cells.map((_, index) => (hasQueen(index) ? '1' : '0')).join('');
-      if (finalGrid !== data.solution.join('')) {
-        showHintMenu('Loaded hint does not match the current board.');
-        return;
-      }
-
-      placeHintQueens(lastHintPlaced, 'Hint loaded.', lastHintPlaced);
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
     } catch (error) {
-      showHintMenu('Error loading hint.');
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
     }
   });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the queens on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => cell.classList.contains('queen') || cell.classList.contains('marked'));
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('queen', 'marked', 'conflict'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    boardState.clear();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
 </script>
 {% endblock %}

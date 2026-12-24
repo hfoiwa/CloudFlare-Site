@@ -27,7 +27,6 @@
   .tt-board .cell {
     position: relative;
     aspect-ratio: 1;
-    touch-action: none;
     min-width: 0;
     padding: 0;
   }
@@ -92,22 +91,6 @@
     outline: 2px solid #c0392b;
     outline-offset: -2px;
   }
-
-  /* Tents and grass mark tools */
-  .tt-mark-tools {
-    grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.6rem;
-  }
-  .tt-mark-tools .btn {
-    width: 100%;
-    min-height: 3rem;
-    padding: 0.55rem;
-    font-size: 1.35rem;
-    line-height: 1;
-  }
-  .tt-mark-tools .btn[aria-pressed="true"] { background: var(--accent); }
 
   /* Hint, Clear and Leave game each take the full width, on desktop and on mobile. */
   .side .actions > * {
@@ -182,10 +165,6 @@
     </div>
 
     <div class="actions">
-      <div class="tt-mark-tools" role="group" aria-label="Marking tool">
-        <button type="button" class="btn btn-ghost" id="tt-tool-tent" aria-pressed="true" aria-label="Place tent" title="Place tent"><span aria-hidden="true">▲</span></button>
-        <button type="button" class="btn btn-ghost" id="tt-tool-grass" aria-pressed="false" aria-label="Mark empty" title="Mark empty"><span aria-hidden="true">×</span></button>
-      </div>
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <button type="button" class="btn btn-ghost" id="clear">Clear</button>
       <a class="btn btn-ghost" href="{{ url_for('tentsandtrees_menu') }}">Leave game</a>
@@ -648,118 +627,24 @@
     submitCompletion();
   };
 
-  // Left/right controls choose tent or empty-marker placement. Tent tool is click-only;
-  // dragging only paints grass markers.
-  let selectedTool = 'tent';
-  const tentTool = document.getElementById('tt-tool-tent');
-  const grassTool = document.getElementById('tt-tool-grass');
+  // Clicking a square cycles it: empty -> grass (no tent) -> tent -> empty.
+  const cycleCell = (index) => {
+    if (deepInDepthActive || TREE[index]) return;
 
-  const selectTool = (tool) => {
-    selectedTool = tool;
-    tentTool.setAttribute('aria-pressed', String(tool === 'tent'));
-    grassTool.setAttribute('aria-pressed', String(tool === 'grass'));
-  };
-
-  tentTool.addEventListener('click', () => selectTool('tent'));
-  grassTool.addEventListener('click', () => selectTool('grass'));
-
-  const tentCellFromPoint = (x, y) => {
-    const element = document.elementFromPoint(x, y);
-    const cell = element && element.closest ? element.closest('.cell') : null;
-    return cell ? cells.indexOf(cell) : -1;
-  };
-
-  const applyMark = (index, mark) => {
-    if (TREE[index]) return;
     const cell = cells[index];
-    if (mark === 'tent') {
-      if (cell.classList.contains('tent')) {
-        cell.classList.remove('tent');
-      } else {
-        cell.classList.remove('grass');
-        cell.classList.add('tent');
-      }
-    } else if (mark === 'grass') {
-      if (cell.classList.contains('grass')) {
-        cell.classList.remove('grass');
-      } else {
-        cell.classList.remove('tent');
-        cell.classList.add('grass');
-      }
-    }
-  };
-
-  let paintingGrass = null;
-  let grassPaintLast = -1;
-  let grassPaintedAny = false;
-
-  const board = document.getElementById('board');
-  board.addEventListener('pointerdown', (event) => {
-    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
-    const index = tentCellFromPoint(event.clientX, event.clientY);
-    if (index < 0 || TREE[index]) return;
-
-    event.preventDefault();
     clearHintHighlights();
-
-    const leftTool = event.button === 2
-      ? (selectedTool === 'tent' ? 'grass' : 'tent')
-      : selectedTool;
-
-    if (leftTool === 'tent') {
-      applyMark(index, 'tent');
-      refresh();
-      return;
-    }
-
-    const cell = cells[index];
-    if (cell.classList.contains('grass')) {
-      paintingGrass = 'erase';
-      cell.classList.remove('grass');
-    } else {
-      paintingGrass = 'place';
+    if (cell.classList.contains('tent')) {
       cell.classList.remove('tent');
+    } else if (cell.classList.contains('grass')) {
+      cell.classList.remove('grass');
+      cell.classList.add('tent');
+    } else {
       cell.classList.add('grass');
     }
-    grassPaintLast = index;
-    grassPaintedAny = true;
-  });
-
-  board.addEventListener('pointermove', (event) => {
-    if (paintingGrass === null) return;
-    const index = tentCellFromPoint(event.clientX, event.clientY);
-    if (index < 0 || index === grassPaintLast) return;
-
-    grassPaintLast = index;
-    if (TREE[index]) return;
-    const cell = cells[index];
-    if (paintingGrass === 'erase') {
-      cell.classList.remove('grass');
-    } else {
-      cell.classList.remove('tent');
-      cell.classList.add('grass');
-    }
-  });
-
-  const endGrassPainting = () => {
-    if (paintingGrass === null) return;
-    paintingGrass = null;
-    grassPaintLast = -1;
-    if (grassPaintedAny) refresh();
-    grassPaintedAny = false;
-  };
-
-  window.addEventListener('pointerup', endGrassPainting);
-  window.addEventListener('pointercancel', endGrassPainting);
-  board.addEventListener('contextmenu', (event) => event.preventDefault());
-
-  // Keyboard and assistive-tech clicks use the selected tool.
-  cells.forEach((cell, index) => cell.addEventListener('click', (event) => {
-    if (event.detail !== 0 || deepInDepthActive || TREE[index]) return;
-    clearHintHighlights();
-    applyMark(index, selectedTool);
     refresh();
-  }));
+  };
+
+  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
 
   updateCounts();
 
@@ -1146,46 +1031,134 @@
         if (step[0] === 's') {
           const result = applySearchRule(step, grid);
           if (!result) continue;
-          if (result.noop) {
-            // A step was skipped because the cell is already decided.
-            continue;
+          if (result.skippedPlacement) deepRecords = [];
+          if (result.tent !== undefined) {
+            placeHintTents(
+              [result.tent],
+              `Assuming ${cellName(result.tent)} has no tent leads to a contradiction, so it must have a tent.`,
+              []
+            );
+            return;
           }
-          // Place the proven tent or no-tent.
-          cells[result.grass].classList.remove('tent', 'grass');
-          cells[result.grass].classList.add('grass');
-          refresh();
-          await new Promise(resolve => setTimeout(resolve, 250));
-        } else {
-          const { rule, args } = parseSearchStep(step);
-          const description = describeRule(grid, rule, args);
-          const before = [...grid];
-          const result = applyChanges(grid, ruleChanges(grid, rule, args));
+          continue;
+        }
 
+        const match = /^([a-z])\(([\d,]*)\)$/.exec(step);
+        if (!match) continue;
+        const rule = match[1];
+        const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+
+        const description = describeRule(grid, rule, args);
+        const before = [...grid];
+        const changes = ruleChanges(grid, rule, args);
+        const tentChanges = changes.filter(([cell, state]) => state === '2' && grid[cell] !== '2');
+
+        const applyEliminations = () => {
+          const ruledOut = [];
+          changes.forEach(([cell, state]) => {
+            if (state === '3' && grid[cell] === '0') {
+              grid[cell] = '3';
+              hintEliminations.add(cell);
+              ruledOut.push(cell);
+            }
+          });
+          return ruledOut;
+        };
+
+        if (tentChanges.length > 0) {
+          // This step places tents, so it is the hint.
+          applyEliminations();
+          const placements = tentChanges.map(([cell]) => cell);
+          placeHintTents(placements, description.text, description.relevant);
+          return;
+        }
+
+        const ruledOut = applyEliminations();
+
+        // o, e and l always place a tent. If there is nothing left to place, the player already put
+        // these tents on the board, so the steps before it no longer matter for the next hint.
+        if (rule === 'o' || rule === 'e' || rule === 'l' || changes.some(([, state]) => state === '2')) {
+          deepRecords = [];
+          continue;
+        }
+
+        if (ruledOut.length > 0) {
           deepRecords.push({
-            title: `${description.title} (${step})`,
+            title: description.title,
             explanation: description.text,
             relevant: description.relevant,
-            frames: [frameFromRecord({ before }, 0), frameFromRecord({ after: grid }, 1)],
-            changes: result.ok ? [] : [args[0]]
+            before,
+            after: [...grid],
+            changes: ruledOut
           });
-
-          if (!result.ok) {
-            const info = describeContradiction(result.contradiction);
-            deepRecords[deepRecords.length - 1].contradiction = info.cells;
-            showHintMenu(info.text);
-            await new Promise(resolve => setTimeout(resolve, 250));
-            break;
-          }
-          refresh();
-          await new Promise(resolve => setTimeout(resolve, 250));
         }
       }
 
       deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
-      showInDepthHint();
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
     } catch (error) {
-      // Ignore errors in the hint button.
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
     }
   });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the tents on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some(cell => cell.classList.contains('tent') || cell.classList.contains('grass'));
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('tent', 'grass', 'conflict'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    updateCounts();
+    boardState.clear();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
 </script>
 {% endblock %}
