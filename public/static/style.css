@@ -124,6 +124,7 @@ a { color: var(--teal); }
 .board { display: grid; grid-template-columns: repeat(9, 1fr); width: 100%; aspect-ratio: 1; border: 3px solid var(--grid-strong, var(--ink));
   background: var(--surface); box-shadow: 5px 5px 0 var(--grid-strong, var(--ink)); }
 .cell { aspect-ratio: 1; min-width: 0; padding: 0; border: 1px solid var(--grid-line, var(--line)); border-radius: 0; background: transparent;
+  touch-action: manipulation;
   color: var(--teal); font: 500 clamp(1.1rem, 4.5vw, 1.9rem) var(--font-head); cursor: pointer; }
 .cell.given { color: var(--ink); font-weight: 700; background: color-mix(in srgb, var(--grid-line, var(--line)) 25%, transparent); cursor: default; }
 .cell.edge-r { border-right: 2px solid var(--grid-strong, var(--ink)); } .cell.edge-b { border-bottom: 2px solid var(--grid-strong, var(--ink)); }
