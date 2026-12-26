@@ -100,6 +100,28 @@
     box-sizing: border-box;
   }
 
+  .tt-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+  .tt-tool {
+    display: grid;
+    place-items: center;
+    min-height: 3.75rem;
+    padding: 0.55rem;
+  }
+  .tt-tool svg { width: 1.8rem; height: 1.8rem; }
+  .tt-tool.active {
+    background: var(--accent);
+    color: #14213d;
+    box-shadow: 0 0 0 2px var(--ink) inset;
+  }
+  .tt-board .cell { touch-action: none; }
+  @media (max-width: 54rem) {
+    .game-layout .tt-tools { order: 3; width: 100%; max-width: none; }
+  }
+
   /* Confirmation popup over the board */
   .board-wrap { position: relative; }
   .tt-confirm {
@@ -164,6 +186,15 @@
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
     </div>
 
+    <div class="tt-tools" role="group" aria-label="Cell placement tool">
+      <button type="button" class="btn btn-ghost tt-tool active" id="tool-tent" aria-label="Place tents" title="Place tents" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,2 2,21 22,21" fill="currentColor"/><polygon points="12,11 8,21 16,21" fill="var(--surface)"/></svg>
+      </button>
+      <button type="button" class="btn btn-ghost tt-tool" id="tool-grass" aria-label="Mark no tent" title="Mark no tent" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <button type="button" class="btn btn-ghost" id="clear">Clear</button>
@@ -196,6 +227,7 @@
   const LINE_COUNTS = [...ROW_COUNTS, ...COL_COUNTS];
 
   const cells = Array.from(document.querySelectorAll('.cell'));
+  const boardEl = document.getElementById('board');
   const boardState = window.puzzlBoardState.forPuzzle('tentsandtrees', {{ mode | tojson }}, {{ seed | tojson }});
   const countEls = [];
   document.querySelectorAll('.tt-count').forEach(el => { countEls[Number(el.dataset.line)] = el; });
@@ -627,24 +659,105 @@
     submitCompletion();
   };
 
-  // Clicking a square cycles it: empty -> grass (no tent) -> tent -> empty.
-  const cycleCell = (index) => {
-    if (deepInDepthActive || TREE[index]) return;
+  // The selected tool applies on left click; right click applies the other mark.
+  let selectedMark = 'tent';
+  const toolTent = document.getElementById('tool-tent');
+  const toolGrass = document.getElementById('tool-grass');
+  const selectTool = (mark) => {
+    selectedMark = mark;
+    [[toolTent, 'tent'], [toolGrass, 'grass']].forEach(([button, value]) => {
+      const selected = value === mark;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  };
+  toolTent.addEventListener('click', () => selectTool('tent'));
+  toolGrass.addEventListener('click', () => selectTool('grass'));
 
+  let painting = null;
+  let paintLast = -1;
+  let paintedAny = false;
+  let pointerAction = false;
+
+  const cellFromPoint = (x, y) => {
+    const element = document.elementFromPoint(x, y);
+    const cell = element && element.closest ? element.closest('.cell') : null;
+    return cell ? cells.indexOf(cell) : -1;
+  };
+  const markCell = (index, mark, toggleSame = true) => {
+    if (index < 0 || TREE[index]) return false;
     const cell = cells[index];
-    clearHintHighlights();
-    if (cell.classList.contains('tent')) {
-      cell.classList.remove('tent');
-    } else if (cell.classList.contains('grass')) {
-      cell.classList.remove('grass');
-      cell.classList.add('tent');
-    } else {
-      cell.classList.add('grass');
-    }
-    refresh();
+    const alreadyMarked = mark === 'tent'
+      ? cell.classList.contains('tent')
+      : cell.classList.contains('grass');
+    const nextMark = toggleSame && mark && alreadyMarked ? '' : mark;
+    if ((cell.classList.contains('tent') ? 'tent' : cell.classList.contains('grass') ? 'grass' : '') === nextMark) return false;
+    cell.classList.remove('tent', 'grass');
+    if (nextMark) cell.classList.add(nextMark);
+    return true;
   };
 
-  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
+  boardEl.addEventListener('pointerdown', (event) => {
+    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0 || TREE[index]) return;
+
+    event.preventDefault();
+    pointerAction = true;
+    clearHintHighlights();
+    const mark = event.button === 2 ? (selectedMark === 'tent' ? 'grass' : 'tent') : selectedMark;
+    if (mark === 'grass') {
+      painting = cells[index].classList.contains('grass') ? 'erase-grass' : 'grass';
+      paintLast = index;
+      if (painting === 'erase-grass') {
+        cells[index].classList.remove('grass');
+        paintedAny = true;
+      } else {
+        paintedAny = markCell(index, 'grass', false);
+      }
+    } else {
+      painting = null;
+      paintLast = index;
+      paintedAny = markCell(index, mark);
+    }
+  });
+
+  boardEl.addEventListener('pointermove', (event) => {
+    if (!painting || !event.buttons) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0 || index === paintLast || TREE[index]) return;
+    paintLast = index;
+    if (painting === 'erase-grass') {
+      if (!cells[index].classList.contains('grass')) return;
+      cells[index].classList.remove('grass');
+      paintedAny = true;
+      return;
+    }
+    const current = cells[index].classList.contains('tent') ? 'tent' : cells[index].classList.contains('grass') ? 'grass' : '';
+    if (current === painting) return;
+    cells[index].classList.remove('tent', 'grass');
+    cells[index].classList.add(painting);
+    paintedAny = true;
+  });
+
+  const endPainting = () => {
+    if (!pointerAction) return;
+    pointerAction = false;
+    painting = null;
+    paintLast = -1;
+    if (paintedAny) refresh();
+    paintedAny = false;
+  };
+  window.addEventListener('pointerup', endPainting);
+  window.addEventListener('pointercancel', endPainting);
+  boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  // Keyboard activation uses click events without a preceding pointer event.
+  cells.forEach((cell, index) => cell.addEventListener('click', (event) => {
+    if (event.detail !== 0 || deepInDepthActive || TREE[index]) return;
+    clearHintHighlights();
+    if (markCell(index, selectedMark)) refresh();
+  }));
 
   updateCounts();
 

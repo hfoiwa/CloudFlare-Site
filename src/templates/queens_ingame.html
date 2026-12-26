@@ -130,6 +130,28 @@
     box-sizing: border-box;
   }
 
+  .q-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+  .q-tool {
+    display: grid;
+    place-items: center;
+    min-height: 3.75rem;
+    padding: 0.55rem;
+  }
+  .q-tool svg { width: 1.8rem; height: 1.8rem; }
+  .q-tool.active {
+    background: var(--accent);
+    color: #14213d;
+    box-shadow: 0 0 0 2px var(--ink) inset;
+  }
+  .q-board .cell { touch-action: none; }
+  @media (max-width: 54rem) {
+    .game-layout .q-tools { order: 3; width: 100%; max-width: none; }
+  }
+
   .hint-menu { overflow-y: auto; }
   .hint-rule-explain {
     margin: 0.4rem 0;
@@ -165,6 +187,15 @@
     <div class="status">
       <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="q-tools" role="group" aria-label="Cell placement tool">
+      <button type="button" class="btn btn-ghost q-tool active" id="tool-queen" aria-label="Place queens" title="Place queens" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 7.5l4.2 4.3L12 4l5.3 7.8 4.2-4.3-1.9 11H4.4zM4.4 20h15.2v2.2H4.4z" fill="currentColor"/><circle cx="2.5" cy="6" r="1.6" fill="currentColor"/><circle cx="12" cy="3" r="1.6" fill="currentColor"/><circle cx="21.5" cy="6" r="1.6" fill="currentColor"/></svg>
+      </button>
+      <button type="button" class="btn btn-ghost q-tool" id="tool-marked" aria-label="Mark no queen" title="Mark no queen" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      </button>
     </div>
 
     <div class="actions">
@@ -630,24 +661,104 @@
     submitCompletion();
   };
 
-  // Clicking a square cycles it: empty -> no queen (×) -> queen -> empty.
-  const cycleCell = (index) => {
-    if (deepInDepthActive) return;
+  // The selected tool applies on left click; right click applies the other mark.
+  const boardEl = document.getElementById('board');
+  let selectedMark = 'queen';
+  const toolQueen = document.getElementById('tool-queen');
+  const toolMarked = document.getElementById('tool-marked');
+  const selectTool = (mark) => {
+    selectedMark = mark;
+    [[toolQueen, 'queen'], [toolMarked, 'marked']].forEach(([button, value]) => {
+      const selected = value === mark;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  };
+  toolQueen.addEventListener('click', () => selectTool('queen'));
+  toolMarked.addEventListener('click', () => selectTool('marked'));
 
+  let painting = null;
+  let paintLast = -1;
+  let paintedAny = false;
+  let pointerAction = false;
+
+  const cellFromPoint = (x, y) => {
+    const element = document.elementFromPoint(x, y);
+    const cell = element && element.closest ? element.closest('.cell') : null;
+    return cell ? cells.indexOf(cell) : -1;
+  };
+  const markCell = (index, mark, toggleSame = true) => {
+    if (index < 0) return false;
     const cell = cells[index];
-    clearHintHighlights();
-    if (cell.classList.contains('queen')) {
-      cell.classList.remove('queen');
-    } else if (cell.classList.contains('marked')) {
-      cell.classList.remove('marked');
-      cell.classList.add('queen');
-    } else {
-      cell.classList.add('marked');
-    }
-    refresh();
+    const alreadyMarked = cell.classList.contains(mark);
+    const nextMark = toggleSame && alreadyMarked ? '' : mark;
+    if ((cell.classList.contains('queen') ? 'queen' : cell.classList.contains('marked') ? 'marked' : '') === nextMark) return false;
+    cell.classList.remove('queen', 'marked');
+    if (nextMark) cell.classList.add(nextMark);
+    return true;
   };
 
-  cells.forEach((cell, index) => cell.addEventListener('click', () => cycleCell(index)));
+  boardEl.addEventListener('pointerdown', (event) => {
+    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0) return;
+
+    event.preventDefault();
+    pointerAction = true;
+    clearHintHighlights();
+    const mark = event.button === 2 ? (selectedMark === 'queen' ? 'marked' : 'queen') : selectedMark;
+    if (mark === 'marked') {
+      painting = cells[index].classList.contains('marked') ? 'erase-marked' : 'marked';
+      paintLast = index;
+      if (painting === 'erase-marked') {
+        cells[index].classList.remove('marked');
+        paintedAny = true;
+      } else {
+        paintedAny = markCell(index, 'marked', false);
+      }
+    } else {
+      painting = null;
+      paintLast = index;
+      paintedAny = markCell(index, 'queen');
+    }
+  });
+
+  boardEl.addEventListener('pointermove', (event) => {
+    if (!painting || !event.buttons) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0 || index === paintLast) return;
+    paintLast = index;
+    const cell = cells[index];
+    if (painting === 'erase-marked') {
+      if (!cell.classList.contains('marked')) return;
+      cell.classList.remove('marked');
+      paintedAny = true;
+      return;
+    }
+    if (cell.classList.contains('marked')) return;
+    cell.classList.remove('queen');
+    cell.classList.add('marked');
+    paintedAny = true;
+  });
+
+  const endPainting = () => {
+    if (!pointerAction) return;
+    pointerAction = false;
+    painting = null;
+    paintLast = -1;
+    if (paintedAny) refresh();
+    paintedAny = false;
+  };
+  window.addEventListener('pointerup', endPainting);
+  window.addEventListener('pointercancel', endPainting);
+  boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  // Keyboard activation uses click events without a preceding pointer event.
+  cells.forEach((cell, index) => cell.addEventListener('click', (event) => {
+    if (event.detail !== 0 || deepInDepthActive) return;
+    clearHintHighlights();
+    if (markCell(index, selectedMark)) refresh();
+  }));
 
   restoreBoardState();
   updateConflicts();

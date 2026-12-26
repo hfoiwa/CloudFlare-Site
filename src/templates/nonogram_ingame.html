@@ -106,6 +106,27 @@
     box-sizing: border-box;
   }
 
+  .ng-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+  .ng-tool {
+    display: grid;
+    place-items: center;
+    min-height: 3.75rem;
+    padding: 0.55rem;
+  }
+  .ng-tool svg { width: 1.8rem; height: 1.8rem; }
+  .ng-tool.active {
+    background: var(--accent);
+    color: #14213d;
+    box-shadow: 0 0 0 2px var(--ink) inset;
+  }
+  @media (max-width: 54rem) {
+    .game-layout .ng-tools { order: 3; width: 100%; max-width: none; }
+  }
+
   /* Confirmation popup over the board */
   .board-wrap { position: relative; }
   .ng-confirm {
@@ -175,6 +196,15 @@
       <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
     </div>
 
+    <div class="ng-tools" role="group" aria-label="Cell marking tool">
+      <button type="button" class="btn btn-ghost ng-tool active" id="tool-filled" aria-label="Fill squares" title="Fill squares" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="1" fill="currentColor"/></svg>
+      </button>
+      <button type="button" class="btn btn-ghost ng-tool" id="tool-cross" aria-label="Mark squares empty" title="Mark squares empty" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
     <div class="actions">
       <button type="button" class="btn btn-ghost" id="hint">Hint</button>
       <button type="button" class="btn btn-ghost" id="clear">Clear</button>
@@ -196,7 +226,7 @@
       <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
     </div>
 
-    <p class="ng-howto">Click or drag to fill squares. Click again to mark a square as empty (×), and once more to clear it.</p>
+    <p class="ng-howto">Select a tool, then click or drag to mark squares. Right-click uses the other mark; click a mark again to erase it.</p>
   </aside>
 </div>
 
@@ -642,20 +672,26 @@
     submitCompletion();
   };
 
-  // Clicking a square cycles it: empty -> filled -> marked empty (×) -> empty.
-  // With the other mouse button it goes between empty and marked empty.
-  const nextValue = (value, secondary) => {
-    if (secondary) return value === 2 ? 0 : 2;
-    if (value === 0) return 1;
-    if (value === 1) return 2;
-    return 0;
+  // The selected tool applies on left click; right click applies the other mark.
+  let selectedValue = 1;
+  const toolFilled = document.getElementById('tool-filled');
+  const toolCross = document.getElementById('tool-cross');
+  const selectTool = (value) => {
+    selectedValue = value;
+    [[toolFilled, 1], [toolCross, 2]].forEach(([button, toolValue]) => {
+      const selected = toolValue === value;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
   };
+  toolFilled.addEventListener('click', () => selectTool(1));
+  toolCross.addEventListener('click', () => selectTool(2));
 
-  // Pressing on a square starts painting: dragging over other squares gives them the same value.
-  // Squares that already have something are left alone, unless the drag is clearing squares.
+  // Dragging paints the chosen mark or erases only that same mark.
   let painting = null;
   let paintLast = -1;
   let paintedAny = false;
+  let pointerAction = false;
 
   const cellFromPoint = (x, y) => {
     const element = document.elementFromPoint(x, y);
@@ -669,27 +705,41 @@
     if (index < 0) return;
 
     event.preventDefault();
+    pointerAction = true;
     clearHintHighlights();
-    painting = nextValue(stateOf(index), event.button === 2);
+    const value = event.button === 2 ? (selectedValue === 1 ? 2 : 1) : selectedValue;
+    const current = stateOf(index);
+    painting = current === value ? (value === 1 ? 'erase-filled' : 'erase-cross') : value;
     paintLast = index;
-    paintedAny = true;
-    setCell(index, painting);
+    if (painting === 'erase-filled') setCell(index, 0);
+    else if (painting === 'erase-cross') setCell(index, 0);
+    else setCell(index, painting);
+    paintedAny = current !== stateOf(index);
   });
 
   boardEl.addEventListener('pointermove', (event) => {
-    if (painting === null) return;
+    if (painting === null || !event.buttons) return;
     const index = cellFromPoint(event.clientX, event.clientY);
     if (index < 0 || index === paintLast) return;
 
     paintLast = index;
     const current = stateOf(index);
-    if (current === painting) return;
-    if (painting !== 0 && current !== 0) return;
-    setCell(index, painting);
+    if (painting === 'erase-filled') {
+      if (current !== 1) return;
+      setCell(index, 0);
+    } else if (painting === 'erase-cross') {
+      if (current !== 2) return;
+      setCell(index, 0);
+    } else {
+      if (current === painting) return;
+      setCell(index, painting);
+    }
+    paintedAny = true;
   });
 
   const endPainting = () => {
-    if (painting === null) return;
+    if (!pointerAction) return;
+    pointerAction = false;
     painting = null;
     paintLast = -1;
     if (paintedAny) refresh();
@@ -699,12 +749,12 @@
   window.addEventListener('pointercancel', endPainting);
   boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
 
-  // Keyboard presses on a square arrive as clicks without a pointer.
+  // Keyboard activation uses click events without a preceding pointer event.
   cells.forEach((cell, index) => {
     cell.addEventListener('click', (event) => {
       if (event.detail !== 0 || deepInDepthActive) return;
       clearHintHighlights();
-      setCell(index, nextValue(stateOf(index), false));
+      setCell(index, stateOf(index) === selectedValue ? 0 : selectedValue);
       refresh();
     });
   });
