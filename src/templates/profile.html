@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}{{ current_user.username }} · puzzl.online{% endblock %}
+{% block title %}Profile | puzzl.online{% endblock %}
+{% block desc %}View your puzzle statistics and recent activity on puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online/profile{% endblock %}
 {% block content %}
 <section class="intro">
   <h1>{{ current_user.username }}</h1>

@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Sudoku · {{ label or 'Game' }}{% endblock %}
+{% block title %}Play Sudoku {{ label or 'Game' }}#{{ seed }} | puzzl.online{% endblock %}
+{% block desc %}Play this free Sudoku puzzle online at puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online{{ request.path }}{% endblock %}
 {% block content %}
 {# Expects: board = 9x9 list of ints (0 = empty), label = "Easy" / "Daily", puzzle_id #}
 {% set board = board or [[0]*9]*9 %}
@@ -600,7 +602,7 @@
       if (indexes.length > 0) {
         let subset = null;
         const union = new Set();
-        indexes.forEach(index => candidates[index].forEach(digit => union.add(digit)));
+        indexes.forEach index => candidates[index].forEach(digit => union.add(digit)));
         if (union.size === indexes.length
           && indexes.every(index => [...candidates[index]].every(digit => union.has(digit)))) {
           subset = union;

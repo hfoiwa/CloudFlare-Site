@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}K-doku · {{ label or 'Game' }}{% endblock %}
+{% block title %}Play K-Doku {{ label or 'Game' }}#{{ seed }} | puzzl.online{% endblock %}
+{% block desc %}Play this free K-doku puzzle online at puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online{{ request.path }}{% endblock %}
 {% block content %}
 {# Expects: size, board (size x size ints, 0 = empty: single-cell cages are given digits), regions (size x size 0-based cage ids),
    regions_flat (flat list of cage ids), clues ([operation, target] per cage), clue_labels (size x size, the clue text
@@ -78,7 +80,7 @@
   .board-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
 
   /* Mobile: Notes and Hint on the first row, Erase and Clear below, Leave game last. */
-  @media (max-width: 54rem) {
+  @media
     .side .actions { display: grid; grid-template-columns: 1fr 1fr; }
     .side .actions > button { grid-column: auto; }
     .side .actions #notes { order: 1; }

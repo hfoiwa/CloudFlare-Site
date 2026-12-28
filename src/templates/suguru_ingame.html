@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Suguru · {{ label or 'Game' }}{% endblock %}
+{% block title %}Play Suguru {{ label or 'Game' }}#{{ seed }} | puzzl.online{% endblock %}
+{% block desc %}Play this free Suguru puzzle online at puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online{{ request.path }}{% endblock %}
 {% block content %}
 {# Expects: rows, cols, board (rows x cols ints, 0 = empty), regions (rows x cols 0-based region ids),
    regions_flat (flat list of region ids), max_digit (largest region size), label, mode, seed #}
@@ -789,7 +791,7 @@
     + `Because ${indexes.length} cells share exactly ${digits.size} digits, those digits must end up in these cells, `
     + 'so no other cell in the region can contain them.';
 
-  const explainHidden = (indexes, digits) => `In this region, the digits ${sortedDigits(digits)} can only go in ${cellList(indexes)}; no other cell of the region can contain them. `
+  const explainHidden = (indexes, digits) => `In this region, the digits ${sortedDigits(digits)} can only go in ${cellList(indexes)}; no other cell
     + `So these ${indexes.length} cells must hold exactly those digits, and any other candidates in them can be removed.`;
 
   const applyAdvancedRule = (step) => {

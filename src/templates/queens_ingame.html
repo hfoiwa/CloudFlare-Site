@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Queens · {{ label or 'Game' }}{% endblock %}
+{% block title %}Play Queens {{ label or 'Game' }}#{{ seed }} | puzzl.online{% endblock %}
+{% block desc %}Play this free Queens puzzle online at puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online{{ request.path }}{% endblock %}
 {% block content %}
 {# Expects: size, regions_flat (flat list of 0-based region ids), label, mode, seed, daily_date (empty unless this is the daily puzzle) #}
 <style>

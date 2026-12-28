@@ -1,5 +1,7 @@
 {% extends "base.html" %}
-{% block title %}Tents &amp; Trees · {{ label or 'Game' }}{% endblock %}
+{% block title %}Play Tents and Trees {{ label or 'Game' }}#{{ seed }} | puzzl.online{% endblock %}
+{% block desc %}Play this free Tents and Trees puzzle online at puzzl.online.{% endblock %}
+{% block url %}https://puzzl.online{{ request.path }}{% endblock %}
 {% block content %}
 {# Expects: rows, cols, trees (flat list, 1 = tree), row_counts, col_counts, label, mode, seed #}
 <style>
