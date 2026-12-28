@@ -16,6 +16,40 @@
     background: var(--ink);
   }
 
+  /* Thermometers card preview uses the same outlined tube, pale interior, and red mercury as the game. */
+  .preview-thermometers { position: relative; }
+  .preview-thermometers .pv-tubes {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+  }
+  .preview-thermometers .pv-outline {
+    fill: none;
+    stroke: #aeb8c5;
+    stroke-width: 0.58;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .preview-thermometers .pv-interior {
+    fill: none;
+    stroke: #e4e9ef;
+    stroke-width: 0.44;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .preview-thermometers .pv-bulb-outline { fill: #aeb8c5; }
+  .preview-thermometers .pv-bulb-interior { fill: #e4e9ef; }
+  .preview-thermometers .pv-mercury {
+    fill: none;
+    stroke: #e0483f;
+    stroke-width: 0.44;
+    stroke-linecap: round;
+  }
+  .preview-thermometers .pv-mercury-bulb { fill: #e0483f; }
+
   /* Suguru card preview: a 3x3 snippet with thick region borders */
   .preview-suguru {
     display: grid;
@@ -83,6 +117,7 @@
   {'name': 'Tents & Trees', 'description': "Give every tree its own tent. Tents can't touch, and the numbers count each row and column.", 'endpoint': 'tentsandtrees_menu', 'preview': 'tentsandtrees'},
   {'name': 'K-doku', 'description': "Fill every row and column with each digit once. Each cage's clue is the result of its digits.", 'endpoint': 'kdoku_menu', 'preview': 'kdoku'},
   {'name': 'Nonogram', 'description': 'Use the row and column clues to reveal the hidden picture.', 'endpoint': 'nonogram_menu', 'preview': 'nonogram'},
+  {'name': 'Thermometers', 'description': 'Fill each thermometer from its bulb, matching the row and column counts.', 'endpoint': 'thermometers_menu', 'preview': 'thermometers'},
   {'name': 'Queens', 'description': "Place one queen in every row, column and colored region. Queens can't touch.", 'endpoint': 'queens_menu', 'preview': 'queens'}
 ] %}
 
@@ -133,6 +168,30 @@
         {% endfor %}
       {% elif game.preview == 'queens' %}
         {% for cell in queens_preview %}<span class="q{{ cell[0] }}{% if cell | length > 1 %} qq{% endif %}"></span>{% endfor %}
+      {% elif game.preview == 'thermometers' %}
+        {% for _ in range(9) %}<span></span>{% endfor %}
+        <svg class="pv-tubes" viewBox="0 0 3 3" preserveAspectRatio="none" aria-hidden="true">
+          <!-- S-shaped thermometer: top-left, across, down, across, down. -->
+          <path class="pv-outline" d="M0.5 0.5H1.5V1.5H2.5V2.5"/>
+          <circle class="pv-bulb-outline" cx="0.5" cy="0.5" r="0.45"/>
+          <path class="pv-interior" d="M0.5 0.5H1.5V1.5H2.5V2.5"/>
+          <circle class="pv-bulb-interior" cx="0.5" cy="0.5" r="0.36"/>
+          <path class="pv-mercury" d="M0.5 0.5H1.5"/>
+          <circle class="pv-mercury-bulb" cx="0.5" cy="0.5" r="0.36"/>
+
+          <!-- L-shaped thermometer: middle-left, down, then right. -->
+          <path class="pv-outline" d="M0.5 1.5V2.5H1.5"/>
+          <circle class="pv-bulb-outline" cx="0.5" cy="1.5" r="0.45"/>
+          <path class="pv-interior" d="M0.5 1.5V2.5H1.5"/>
+          <circle class="pv-bulb-interior" cx="0.5" cy="1.5" r="0.36"/>
+          <path class="pv-mercury" d="M0.5 1.5V2.5"/>
+          <circle class="pv-mercury-bulb" cx="0.5" cy="1.5" r="0.36"/>
+
+          <!-- One-cell thermometer at top-right. -->
+          <circle class="pv-bulb-outline" cx="2.5" cy="0.5" r="0.45"/>
+          <circle class="pv-bulb-interior" cx="2.5" cy="0.5" r="0.36"/>
+          <circle class="pv-mercury-bulb" cx="2.5" cy="0.5" r="0.36"/>
+        </svg>
       {% endif %}
     </div>
     <h2>{{ game.name }}</h2>

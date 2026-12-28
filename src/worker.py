@@ -40,6 +40,9 @@ class GameType(Enum):
     NONOGRAM_EASY = 15
     NONOGRAM_MEDIUM = 16
     NONOGRAM_HARD = 17
+    THERMOMETERS_EASY = 18
+    THERMOMETERS_MEDIUM = 19
+    THERMOMETERS_HARD = 20
 
 
 
@@ -60,7 +63,10 @@ game_type_seed_amounts = {GameType.SUDOKU_EASY : 57,
                         GameType.QUEENS_HARD : 50,
                         GameType.NONOGRAM_EASY : 90,
                         GameType.NONOGRAM_MEDIUM : 51,
-                        GameType.NONOGRAM_HARD : 27}
+                        GameType.NONOGRAM_HARD : 27,
+                        GameType.THERMOMETERS_EASY : 44,
+                        GameType.THERMOMETERS_MEDIUM : 45,
+                        GameType.THERMOMETERS_HARD : 50}
 
 
 def get_db():
@@ -1674,7 +1680,264 @@ def queens_hint(mode="", seed=""):
     board = [[int(solution[r * size + c]) for c in range(size)] for r in range(size)]
  
     return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
+
+# ---------------------------------------------------------------------------
+# Thermometers
+#
+# Puzzle files (assets/THERMOMETERS_<MODE>.txt) hold one puzzle per line, space separated:
+#   rows cols <thermometer number (1, 2, ...) of each cell> <position of each cell in its thermometer, 0 = the bulb>
+#   <filled squares of each row> <filled squares of each column> <rows*cols solution: 1 = filled, 0 = empty> <steps...>
+# Cells are stored row by row. The solution may also be written as one string of digits.
+# ---------------------------------------------------------------------------
  
+THERMOMETERS_MODES = ("easy", "medium", "hard")
+ 
+ 
+def parse_thermometers_line(line):
+    tokens = line.split()
+    if len(tokens) < 2 or not tokens[0].isdigit() or not tokens[1].isdigit():
+        return None
+ 
+    rows = int(tokens[0])
+    cols = int(tokens[1])
+    total = rows * cols
+    if rows <= 0 or cols <= 0:
+        return None
+ 
+    need = 2 + total * 2 + rows + cols
+    if len(tokens) < need:
+        return None
+ 
+    ids = tokens[2:2 + total]
+    positions = tokens[2 + total:2 + total * 2]
+    counts = tokens[2 + total * 2:need]
+    if not all(t.isdigit() for t in ids + positions + counts):
+        return None
+ 
+    thermometers = [int(t) - 1 for t in ids]
+    positions = [int(t) for t in positions]
+    counts = [int(t) for t in counts]
+    if min(thermometers) < 0:
+        return None
+ 
+    # Every thermometer is a path of cells next to each other, numbered from the bulb
+    cells_of = [[] for _ in range(max(thermometers) + 1)]
+    for cell in sorted(range(total), key=lambda cell: positions[cell]):
+        cells_of[thermometers[cell]].append(cell)
+    for cells in cells_of:
+        if not cells or [positions[cell] for cell in cells] != list(range(len(cells))):
+            return None
+        for a, b in zip(cells, cells[1:]):
+            if abs(a // cols - b // cols) + abs(a % cols - b % cols) != 1:
+                return None
+ 
+    row_counts = counts[:rows]
+    col_counts = counts[rows:]
+    if any(c > cols for c in row_counts) or any(c > rows for c in col_counts):
+        return None
+ 
+    pos = need
+    solution = ""
+    while pos < len(tokens) and len(solution) < total:
+        solution += tokens[pos]
+        pos += 1
+    if len(solution) != total or any(ch not in "01" for ch in solution):
+        return None
+ 
+    return {
+        "rows": rows,
+        "cols": cols,
+        "thermometers": thermometers,
+        "positions": positions,
+        "thermometer_cells": cells_of,
+        "row_counts": row_counts,
+        "col_counts": col_counts,
+        "solution": solution,
+        "steps": tokens[pos:],
+    }
+ 
+ 
+def verify_thermometers_solution(puzzle, submitted):
+    """A board is solved if every line has its filled squares and every thermometer is filled from its bulb."""
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+ 
+    if submitted == puzzle["solution"]:
+        return True
+    if len(submitted) != rows * cols or any(ch not in "01" for ch in submitted):
+        return False
+ 
+    for r in range(rows):
+        if sum(1 for c in range(cols) if submitted[r * cols + c] == "1") != puzzle["row_counts"][r]:
+            return False
+    for c in range(cols):
+        if sum(1 for r in range(rows) if submitted[r * cols + c] == "1") != puzzle["col_counts"][c]:
+            return False
+ 
+    for cells in puzzle["thermometer_cells"]:
+        for before, after in zip(cells, cells[1:]):
+            if submitted[after] == "1" and submitted[before] != "1":
+                return False
+ 
+    return True
+ 
+ 
+def load_thermometers_puzzle(mode, seed):
+    """Returns (game_type, seed as int, parsed puzzle) or None if the request is invalid."""
+    if mode not in THERMOMETERS_MODES or not seed.isdigit():
+        return None
+ 
+    game_type = f"THERMOMETERS_{mode.upper()}"
+    lines = fetch_asset_lines(f"{game_type}.txt")
+    intseed = int(seed)
+    if intseed >= len(lines):
+        return None
+ 
+    puzzle = parse_thermometers_line(lines[intseed])
+    if puzzle is None:
+        return None
+    return game_type, intseed, puzzle
+ 
+ 
+@app.get("/game/thermometers")
+def thermometers_menu():
+    return render_template("thermometers_menu.html", modes=THERMOMETERS_MODES)
+ 
+ 
+@app.get("/game/thermometers/<mode>")
+def thermometers_randseed(mode=""):
+    if mode == "daily":
+        daily = choose_daily_puzzle(
+            "THERMOMETERS", THERMOMETERS_MODES, lambda line: parse_thermometers_line(line) is not None
+        )
+        if daily is None:
+            return redirect("/game/thermometers")
+        daily_mode, daily_seed, daily_date = daily
+        return redirect(f"/game/thermometers/{daily_mode}/{daily_seed}?daily={daily_date}")
+ 
+    if mode not in THERMOMETERS_MODES:
+        return redirect("/game/thermometers")
+ 
+    lines = fetch_asset_lines(f"THERMOMETERS_{mode.upper()}.txt")
+    valid_seeds = [i for i, line in enumerate(lines) if parse_thermometers_line(line) is not None]
+    if not valid_seeds:
+        return redirect("/game/thermometers")
+ 
+    return redirect(f"/game/thermometers/{mode}/{random.choice(valid_seeds)}")
+ 
+ 
+@app.route("/game/thermometers/<mode>/<seed>", methods=["GET", "POST"])
+def thermometers_ingame(mode="", seed=""):
+    loaded = load_thermometers_puzzle(mode, seed)
+ 
+    if loaded is None:
+        if request.method == "POST":
+            return {"success": False, "reason": "invalid_seed"}
+        return redirect("/game/thermometers")
+ 
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+ 
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        submitted_solution = payload.get("solution", None) if payload else None
+        completion_time = payload.get("completion_time", None) if payload else None
+ 
+        if not isinstance(submitted_solution, str) or len(submitted_solution) != rows * cols:
+            return {"success": False, "reason": "invalid_solution"}
+        if completion_time is None:
+            return {"success": False, "reason": "invalid_completion_time"}
+ 
+        if not verify_thermometers_solution(puzzle, submitted_solution):
+            return {"success": False, "reason": "incorrect_solution"}
+ 
+        try:
+            completion_seconds = max(0, int(completion_time))
+        except (TypeError, ValueError):
+            return {"success": False, "reason": "invalid_completion_time"}
+ 
+        if current_user.is_authenticated:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, ?, 0)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  completion_time = CASE
+                    WHEN completed_puzzles.completion_time < 0 THEN excluded.completion_time
+                    WHEN excluded.completion_time < completed_puzzles.completion_time
+                      THEN excluded.completion_time
+                    ELSE completed_puzzles.completion_time
+                  END,
+                  completed_at = CASE
+                    WHEN completed_puzzles.completion_time < 0 OR excluded.completion_time < completed_puzzles.completion_time
+                      THEN CURRENT_TIMESTAMP
+                    ELSE completed_puzzles.completed_at
+                  END
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+                completion_seconds,
+            )
+ 
+        return {"success": True}
+ 
+    page_data = {
+        "mode": mode,
+        "seed": seed,
+        "daily_date": request.args.get("daily", ""),
+        "label": mode.capitalize(),
+        "rows": rows,
+        "cols": cols,
+        "thermometers": puzzle["thermometers"],
+        "positions": puzzle["positions"],
+        "row_counts": puzzle["row_counts"],
+        "col_counts": puzzle["col_counts"],
+        "puzzle_id": intseed,
+    }
+ 
+    return render_template("thermometers_ingame.html", **page_data)
+ 
+ 
+@app.get("/game/thermometers/<mode>/<seed>/hint")
+def thermometers_hint(mode="", seed=""):
+    loaded = load_thermometers_puzzle(mode, seed)
+    if loaded is None:
+        return {"success": False}
+ 
+    game_type, intseed, puzzle = loaded
+    rows = puzzle["rows"]
+    cols = puzzle["cols"]
+ 
+    if current_user.is_authenticated:
+        try:
+            d1_run(
+                """
+                INSERT INTO completed_puzzles
+                  (account_id, game_type, seed, completion_time, used_hints)
+                VALUES (?, ?, ?, -1, 1)
+                ON CONFLICT(account_id, game_type, seed)
+                DO UPDATE SET
+                  used_hints = 1
+                """,
+                int(current_user.id),
+                game_type,
+                intseed,
+            )
+        except Exception:
+            pass
+ 
+    solution = puzzle["solution"]
+    board = [[int(solution[r * cols + c]) for c in range(cols)] for r in range(rows)]
+ 
+    return {"success": True, "solution": board, "steps": puzzle["steps"]}
+
+
  
 def format_completion_time(seconds):
     seconds = max(0, int(seconds))

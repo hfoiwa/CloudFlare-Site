@@ -1,0 +1,1269 @@
+{% extends "base.html" %}
+{% block title %}Thermometers · {{ label or 'Game' }}{% endblock %}
+{% block content %}
+{# Expects: rows, cols, thermometers (flat list of 0-based thermometer ids), positions (flat list, 0 = the bulb),
+   row_counts, col_counts (the filled squares of each line), label, mode, seed, daily_date #}
+<style>
+  :root { --th-outline: #aeb8c5; --th-interior: #e4e9ef; --th-empty: #111318; }
+  :root[data-theme="dark"], :root[data-theme="dusk"] {
+    --th-outline: #8290a3;
+    --th-interior: #4a5668;
+    --th-empty: #f3f5f8;
+  }
+
+  /* Board: a count column on the left, a count row on top, cells in between. */
+  .th-board {
+    position: relative;
+    display: grid;
+    grid-template-columns: auto repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: auto repeat(var(--rows), auto);
+    aspect-ratio: auto;
+    height: auto;
+  }
+  .th-count {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.6em;
+    padding: 0.15em 0.45em;
+    font-weight: 600;
+    font-size: clamp(0.7rem, 2.4vw, 1rem);
+    user-select: none;
+  }
+  .th-count.done { opacity: 0.35; }
+  .th-count.over { color: #d9534f; opacity: 1; }
+
+  .th-board .cell {
+    position: relative;
+    aspect-ratio: 1;
+    min-width: 0;
+    padding: 0;
+    touch-action: none;
+  }
+  .th-board .cell.hint-wrong {
+    background-color: rgba(217, 83, 79, 0.28);
+    outline: 2px solid #d9534f;
+    outline-offset: -2px;
+  }
+
+  /* The thermometers are drawn in one SVG over the cells: a bulb, a tube, and mercury in the filled squares. */
+  .th-tubes {
+    position: absolute;
+    pointer-events: none;
+    z-index: 2;
+    overflow: visible;
+  }
+  .th-tubes .th-out { fill: var(--th-outline); stroke: var(--th-outline); }
+  .th-tubes .th-in { fill: var(--th-interior); stroke: var(--th-interior); }
+  .th-tubes .th-in.on { fill: #e0483f; stroke: #e0483f; }
+  .th-tubes .th-in.on.sim { fill: #5b8de0; stroke: #5b8de0; }
+  .th-tubes .th-in.on.new { fill: #2ecc71; stroke: #2ecc71; }
+  .th-tubes .th-in.pend { fill: rgba(224, 72, 63, 0.35); stroke: rgba(224, 72, 63, 0.35); }
+  .th-tubes .th-x {
+    display: none;
+    fill: none;
+    stroke: var(--th-empty);
+    stroke-width: 0.07;
+    stroke-linecap: round;
+  }
+  .th-tubes .th-x.show { display: inline; }
+  .th-tubes .th-x.new, .th-tubes .th-x.pend { stroke: #d9534f; stroke-width: 0.09; }
+
+  /* Hint highlights */
+  .cell.hint-relevant {
+    background-color: rgba(255, 193, 7, 0.28);
+    outline: 2px solid rgba(255, 160, 0, 0.55);
+    outline-offset: -2px;
+  }
+  .cell.hint-contradiction {
+    background-color: rgba(217, 83, 79, 0.35);
+    outline: 2px solid rgba(217, 83, 79, 0.85);
+    outline-offset: -2px;
+  }
+  .th-board .cell.hint-target { background-color: #f4d03f !important; }
+
+  /* In-depth views: f-new = just changed, f-pending = about to change,
+     f-sim = follows from the assumption, f-assumed = the assumed cell */
+  .th-board .cell.f-new { outline: 2px solid rgba(217, 83, 79, 0.85); outline-offset: -2px; }
+  .th-board .cell.f-pending {
+    outline: 2px dashed rgba(217, 83, 79, 0.85);
+    outline-offset: -3px;
+  }
+  .th-board .cell.f-assumed {
+    outline: 3px solid #c0392b;
+    outline-offset: -3px;
+  }
+
+  /* Hint, Clear and Leave game each take the full width, on desktop and on mobile. */
+  .side .actions > * {
+    grid-column: 1 / -1;
+    flex: 1 1 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .th-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+  }
+  .th-tool {
+    display: grid;
+    place-items: center;
+    min-height: 3.75rem;
+    padding: 0.55rem;
+  }
+  .th-tool svg { width: 1.8rem; height: 1.8rem; }
+  .th-tool.active {
+    background: var(--accent);
+    color: #14213d;
+    box-shadow: 0 0 0 2px var(--ink) inset;
+  }
+  @media (max-width: 54rem) {
+    .game-layout .th-tools { order: 3; width: 100%; max-width: none; }
+  }
+
+  /* Confirmation popup over the board */
+  .board-wrap { position: relative; }
+  .th-confirm {
+    position: absolute;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1rem;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  .th-confirm[hidden] { display: none; }
+  .th-confirm-box {
+    max-width: 20rem;
+    padding: 1.1rem 1.25rem;
+    border-radius: 0.75rem;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    text-align: center;
+  }
+  .th-confirm-box p { margin: 0 0 0.9rem; font-weight: 600; }
+  .th-confirm-actions { display: flex; gap: 0.6rem; justify-content: center; }
+
+  .hint-menu { overflow-y: auto; }
+  .hint-rule-explain {
+    margin: 0.4rem 0;
+    font-size: 0.9rem;
+    line-height: 1.4;
+  }
+  .th-howto {
+    margin: 0.75rem 0 0;
+    font-size: 0.85rem;
+    line-height: 1.4;
+    opacity: 0.75;
+  }
+</style>
+
+<div class="game-layout">
+  <section class="board-wrap">
+    <div class="board th-board" id="board" role="grid" aria-label="Thermometers board" style="--rows: {{ rows }}; --cols: {{ cols }};">
+      <span class="th-corner" aria-hidden="true"></span>
+      {% for count in col_counts %}<span class="th-count" data-line="{{ rows + loop.index0 }}" aria-label="Column {{ loop.index }}: {{ count }} filled">{{ count }}</span>{% endfor %}
+      {% for r in range(rows) %}
+        <span class="th-count" data-line="{{ r }}" aria-label="Row {{ r + 1 }}: {{ row_counts[r] }} filled">{{ row_counts[r] }}</span>
+        {% for c in range(cols) %}
+        <button type="button" role="gridcell" class="cell"
+          data-row="{{ r }}" data-col="{{ c }}" aria-label="Row {{ r + 1 }}, column {{ c + 1 }}"></button>
+        {% endfor %}
+      {% endfor %}
+    </div>
+
+    <div class="th-confirm" id="clear-confirm" hidden>
+      <div class="th-confirm-box" id="clear-confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="clear-confirm-text">
+        <p id="clear-confirm-text">Clear the whole board?</p>
+        <div class="th-confirm-actions">
+          <button type="button" class="btn btn-ghost" id="clear-confirm-no">Cancel</button>
+          <button type="button" class="btn btn-ghost" id="clear-confirm-yes">Clear</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="status">
+      <div><span class="status-label">Mode</span><strong>{{ label or 'Easy' }}</strong></div>
+      <div><span class="status-label">Time</span><strong id="timer">00:00</strong></div>
+    </div>
+
+    <div class="th-tools" role="group" aria-label="Cell marking tool">
+      <button type="button" class="btn btn-ghost th-tool active" id="tool-filled" aria-label="Fill squares" title="Fill squares" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="9.5" y="2" width="5" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <circle cx="12" cy="17.5" r="4.5" fill="#e0483f" stroke="currentColor" stroke-width="1.6"/>
+          <rect x="11" y="8" width="2" height="9" fill="#e0483f"/>
+        </svg>
+      </button>
+      <button type="button" class="btn btn-ghost th-tool" id="tool-cross" aria-label="Mark squares empty" title="Mark squares empty" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn btn-ghost" id="hint">Hint</button>
+      <button type="button" class="btn btn-ghost" id="clear">Clear</button>
+      <a class="btn btn-ghost" href="{{ url_for('thermometers_menu') }}">Leave game</a>
+    </div>
+
+    <div class="hint-menu" id="hint-menu" role="dialog" aria-modal="false" aria-live="polite" hidden>
+      <p class="hint-menu-text" id="hint-menu-text"></p>
+      <div class="hint-in-depth" id="hint-in-depth" hidden>
+        <div class="hint-rule-title" id="hint-rule-title"></div>
+        <p class="hint-rule-explain" id="hint-rule-explain"></p>
+        <div class="candidate-nav">
+          <button type="button" class="candidate-prev" id="candidate-prev">Prev</button>
+          <span id="candidate-state-label">Before</span>
+          <button type="button" class="candidate-next" id="candidate-next">Next</button>
+        </div>
+      </div>
+      <button type="button" class="hint-deep" id="hint-deep" hidden>Show in-depth</button>
+      <button type="button" class="hint-close" id="hint-close" aria-label="Close hint" title="Close hint">✓</button>
+    </div>
+
+    <p class="th-howto">Fill squares from the bulb of a thermometer: a filled square always has the squares before it filled, and an empty one the squares after it empty. Select a tool, then click or drag. A fill click sets that thermometer's level, even when lowering it; fill drags stay within that thermometer. Right-click uses the other mark.</p>
+  </aside>
+</div>
+
+<script>
+  const ROWS = {{ rows }};
+  const COLS = {{ cols }};
+  const THERMO_OF = {{ thermometers | tojson }};
+  const POS_OF = {{ positions | tojson }};
+  const ROW_COUNTS = {{ row_counts | tojson }};
+  const COL_COUNTS = {{ col_counts | tojson }};
+  const DAILY_DATE = {{ daily_date | tojson }};
+  // Lines are the rows followed by the columns.
+  const LINE_COUNTS = [...ROW_COUNTS, ...COL_COUNTS];
+
+  const cells = Array.from(document.querySelectorAll('.cell'));
+  const boardEl = document.getElementById('board');
+  const countEls = [];
+  document.querySelectorAll('.th-count').forEach(el => { countEls[Number(el.dataset.line)] = el; });
+
+  // Saves the board in this browser so it is still there when the player comes back.
+  const boardState = window.puzzlBoardState
+    ? window.puzzlBoardState.forPuzzle('thermometers', {{ mode | tojson }}, {{ seed | tojson }})
+    : { save() {}, load() { return null; }, clear() {} };
+
+  let elapsedSeconds = 0;
+  let completionSubmitted = false;
+  let deepInDepthActive = false;
+
+  // ---- Board geometry -------------------------------------------------------
+  const rowOf = (index) => Math.floor(index / COLS);
+  const colOf = (index) => index % COLS;
+
+  const lineCells = [];
+  for (let r = 0; r < ROWS; r += 1) lineCells.push(Array.from({ length: COLS }, (_, c) => r * COLS + c));
+  for (let c = 0; c < COLS; c += 1) lineCells.push(Array.from({ length: ROWS }, (_, r) => r * COLS + c));
+
+  // The cells of each thermometer, from the bulb onward
+  const thermoCells = [];
+  cells.forEach((_, index) => {
+    if (!thermoCells[THERMO_OF[index]]) thermoCells[THERMO_OF[index]] = [];
+  });
+  cells.map((_, index) => index)
+    .sort((a, b) => POS_OF[a] - POS_OF[b])
+    .forEach(index => thermoCells[THERMO_OF[index]].push(index));
+
+  const cellName = (index) => `R${rowOf(index) + 1}C${colOf(index) + 1}`;
+  const lineName = (line) => (line < ROWS ? `row ${line + 1}` : `column ${line - ROWS + 1}`);
+  const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+  const squares = (n) => `${n} ${n === 1 ? 'square' : 'squares'}`;
+  const listCells = (indexes) => (indexes.length <= 6
+    ? indexes.map(cellName).join(', ')
+    : `${indexes.slice(0, 6).map(cellName).join(', ')} and ${indexes.length - 6} more`);
+
+  // ---- Thermometers -----------------------------------------------------------
+  // One SVG over the cells: the tube of every thermometer with its bulb, the mercury of the filled squares
+  // and the "empty" crosses.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const tubes = document.createElementNS(SVG_NS, 'svg');
+  tubes.setAttribute('class', 'th-tubes');
+  tubes.setAttribute('viewBox', `0 0 ${COLS} ${ROWS}`);
+  tubes.setAttribute('preserveAspectRatio', 'none');
+  tubes.setAttribute('aria-hidden', 'true');
+
+  const svgEl = (tag, attrs) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([name, value]) => el.setAttribute(name, value));
+    return el;
+  };
+
+  const outlineLayer = svgEl('g', {});
+  const innerLayer = svgEl('g', {});
+  const crossLayer = svgEl('g', {});
+  tubes.append(outlineLayer, innerLayer, crossLayer);
+
+  const innerShapes = cells.map(() => []);
+  const crossShapes = [];
+  const TUBE = 0.44;
+  const TUBE_OUTLINE = 0.58;
+  const BULB = 0.36;
+  const BULB_OUTLINE = 0.45;
+
+  cells.forEach((_, index) => {
+    const cx = colOf(index) + 0.5;
+    const cy = rowOf(index) + 0.5;
+    const list = thermoCells[THERMO_OF[index]];
+    const position = POS_OF[index];
+    const neighbors = [];
+    if (position > 0) neighbors.push(list[position - 1]);
+    if (position < list.length - 1) neighbors.push(list[position + 1]);
+
+    [[outlineLayer, TUBE_OUTLINE, BULB_OUTLINE, 'th-out'], [innerLayer, TUBE, BULB, 'th-in']].forEach(([layer, width, bulb, cls]) => {
+      const add = (el) => {
+        layer.appendChild(el);
+        if (cls === 'th-in') innerShapes[index].push(el);
+      };
+      // The tube runs from the middle of the cell to the edge towards each neighbor (a little further, so they overlap)
+      neighbors.forEach(other => {
+        const dx = colOf(other) - colOf(index);
+        const dy = rowOf(other) - rowOf(index);
+        add(svgEl('line', {
+          x1: cx, y1: cy, x2: cx + dx * 0.52, y2: cy + dy * 0.52,
+          'stroke-width': width, class: cls
+        }));
+      });
+      add(svgEl('circle', { cx, cy, r: (position === 0 ? bulb : width / 2), class: cls, 'stroke-width': 0 }));
+    });
+
+    const cross = svgEl('path', {
+      d: `M${cx - 0.17} ${cy - 0.17}L${cx + 0.17} ${cy + 0.17}M${cx + 0.17} ${cy - 0.17}L${cx - 0.17} ${cy + 0.17}`,
+      class: 'th-x'
+    });
+    crossLayer.appendChild(cross);
+    crossShapes[index] = cross;
+  });
+  boardEl.appendChild(tubes);
+
+  // Keeps the SVG exactly on top of the cells, whatever padding or borders the board has.
+  const positionTubes = () => {
+    const boardRect = boardEl.getBoundingClientRect();
+    const first = cells[0].getBoundingClientRect();
+    const last = cells[cells.length - 1].getBoundingClientRect();
+    const originX = boardRect.left + boardEl.clientLeft;
+    const originY = boardRect.top + boardEl.clientTop;
+    tubes.style.left = `${first.left - originX}px`;
+    tubes.style.top = `${first.top - originY}px`;
+    tubes.style.width = `${last.right - first.left}px`;
+    tubes.style.height = `${last.bottom - first.top}px`;
+  };
+  positionTubes();
+  window.addEventListener('resize', positionTubes);
+  if (window.ResizeObserver) new ResizeObserver(positionTubes).observe(boardEl);
+
+  // Shows the state of a cell in the tube: mercury for a filled square, a cross for an empty one.
+  const paintTube = (index) => {
+    const cell = cells[index];
+    const filled = cell.classList.contains('filled');
+    const cross = cell.classList.contains('cross');
+    const pending = cell.classList.contains('f-pending');
+    const target = cell.dataset.target;
+
+    innerShapes[index].forEach(el => {
+      el.classList.toggle('on', filled);
+      el.classList.toggle('new', filled && cell.classList.contains('f-new'));
+      el.classList.toggle('sim', filled && cell.classList.contains('f-sim'));
+      el.classList.toggle('pend', pending && !filled && target === '1');
+    });
+    crossShapes[index].classList.toggle('show', cross || (pending && target === '2'));
+    crossShapes[index].classList.toggle('new', cross && cell.classList.contains('f-new'));
+    crossShapes[index].classList.toggle('pend', pending && !cross && target === '2');
+  };
+  const paintAllTubes = () => cells.forEach((_, index) => paintTube(index));
+
+  // ---- Board state ------------------------------------------------------------
+  // The player marks squares as "filled" or "empty" (class "filled" / "cross").
+  // A solver grid uses 0 = unknown, 1 = filled and 2 = empty.
+  const stateOf = (index) => {
+    if (cells[index].classList.contains('filled')) return 1;
+    if (cells[index].classList.contains('cross')) return 2;
+    return 0;
+  };
+  const setCell = (index, value) => {
+    cells[index].classList.remove('filled', 'cross');
+    if (value === 1) cells[index].classList.add('filled');
+    else if (value === 2) cells[index].classList.add('cross');
+    paintTube(index);
+  };
+
+  // A filled square also fills the squares before it in its thermometer, and an empty one empties the squares after it.
+  const fillCell = (grid, cell) => {
+    thermoCells[THERMO_OF[cell]].slice(0, POS_OF[cell] + 1).forEach(other => { grid[other] = 1; });
+  };
+  const emptyCell = (grid, cell) => {
+    thermoCells[THERMO_OF[cell]].slice(POS_OF[cell]).forEach(other => { grid[other] = 2; });
+  };
+
+  const markFilled = (index) => {
+    const list = thermoCells[THERMO_OF[index]];
+    list.slice(0, POS_OF[index] + 1).forEach(other => setCell(other, 1));
+    // Choosing a lower level takes back any filled squares beyond it.
+    list.slice(POS_OF[index] + 1).forEach(other => { if (stateOf(other) === 1) setCell(other, 0); });
+  };
+  const markEmpty = (index) => {
+    thermoCells[THERMO_OF[index]].slice(POS_OF[index]).forEach(other => setCell(other, 2));
+  };
+  // Taking a filled square back also takes back the filled squares after it, which couldn't stay filled.
+  const eraseFilled = (index) => {
+    thermoCells[THERMO_OF[index]].slice(POS_OF[index]).forEach(other => { if (stateOf(other) === 1) setCell(other, 0); });
+  };
+
+  // Cells ruled out by hint steps. They are kept so later steps still work after a rebuild.
+  const hintEliminations = new Set();
+
+  const buildGrid = () => {
+    const grid = cells.map((_, index) => stateOf(index));
+    hintEliminations.forEach(index => { if (grid[index] === 0) grid[index] = 2; });
+    return grid;
+  };
+
+  const clearHintHighlights = () => {
+    cells.forEach(cell => cell.classList.remove('hint-wrong', 'hint-target', 'hint-relevant', 'hint-contradiction'));
+  };
+
+  const filledIn = (line) => lineCells[line].filter(index => stateOf(index) === 1).length;
+
+  const updateCounts = () => {
+    LINE_COUNTS.forEach((count, line) => {
+      const filled = filledIn(line);
+      countEls[line].classList.toggle('done', filled === count);
+      countEls[line].classList.toggle('over', filled > count);
+    });
+  };
+
+  const saveBoardState = () => {
+    boardState.save(cells.map((_, index) => {
+      const value = stateOf(index);
+      return value === 1 ? 'filled' : (value === 2 ? 'cross' : '');
+    }));
+  };
+
+  const restoreBoardState = () => {
+    const saved = boardState.load();
+    if (!Array.isArray(saved) || saved.length !== cells.length) return;
+
+    saved.forEach((state, index) => {
+      setCell(index, state === 'filled' ? 1 : (state === 'cross' ? 2 : 0));
+    });
+  };
+
+  restoreBoardState();
+
+  // ---- Solver (mirrors the rules in thermometerssolver.py) --------------------------
+  const lineState = (grid, line) => {
+    let filled = 0;
+    const open = [];
+    lineCells[line].forEach(cell => {
+      if (grid[cell] === 1) filled += 1;
+      else if (grid[cell] === 0) open.push(cell);
+    });
+    return { filled, open };
+  };
+
+  // A contradiction is a line with too many filled squares, or without enough squares left to fill.
+  const findContradiction = (grid) => {
+    for (let line = 0; line < LINE_COUNTS.length; line += 1) {
+      const { filled, open } = lineState(grid, line);
+      if (filled > LINE_COUNTS[line]) return { type: 'over', line, filled };
+      if (filled + open.length < LINE_COUNTS[line]) return { type: 'short', line, most: filled + open.length };
+    }
+    return null;
+  };
+
+  // Changes are [cell, 1 to fill it or 2 to empty it]. A change that can't be made is a contradiction too.
+  const applyChanges = (grid, changes) => {
+    for (const [cell, state] of changes) {
+      if (state === 1) {
+        if (grid[cell] === 1) continue;
+        if (grid[cell] === 2) return { ok: false, contradiction: { type: 'needs-fill', cell } };
+        fillCell(grid, cell);
+      } else {
+        if (grid[cell] === 2) continue;
+        if (grid[cell] === 1) return { ok: false, contradiction: { type: 'has-fill', cell } };
+        emptyCell(grid, cell);
+      }
+    }
+    return { ok: true };
+  };
+
+  // The changes a rule makes on a grid. The arguments are the ones in the step.
+  const ruleChanges = (grid, rule, args) => {
+    if (rule === 'f' || rule === 'e') {
+      const line = args[0];
+      const { filled, open } = lineState(grid, line);
+      if (open.length === 0) return [];
+      if (rule === 'f') return filled === LINE_COUNTS[line] ? open.map(cell => [cell, 2]) : [];
+      return LINE_COUNTS[line] - filled === open.length ? open.map(cell => [cell, 1]) : [];
+    }
+    if (rule === 'o') return args.slice(1).map(cell => [cell, 2]);
+    if (rule === 'u') return args.slice(1).map(cell => [cell, 1]);
+    return [];
+  };
+
+  // What a rule does, in words. `grid` is the grid before the rule is applied.
+  const describeRule = (grid, rule, args) => {
+    const line = args[0];
+    const name = capitalize(lineName(line));
+    const { filled, open } = lineState(grid, line);
+
+    if (rule === 'f') {
+      return {
+        title: `${name} is complete`,
+        relevant: lineCells[line],
+        text: `${name} already has all of its ${LINE_COUNTS[line]} filled ${LINE_COUNTS[line] === 1 ? 'square' : 'squares'}, so none of the other squares in it can be filled.`
+      };
+    }
+
+    if (rule === 'e') {
+      const needed = LINE_COUNTS[line] - filled;
+      return {
+        title: 'Only places left',
+        relevant: lineCells[line],
+        text: `${name} needs ${needed === 1 ? '1 more filled square' : `${needed} more filled squares`}, and only ${squares(needed)} in it can still be filled, `
+          + `so ${needed === 1 ? 'that square is' : 'all of them are'} filled.`
+      };
+    }
+
+    if (rule === 'o') {
+      const room = LINE_COUNTS[line] - filled;
+      return {
+        title: 'Too many to fill',
+        relevant: lineCells[line],
+        text: `${name} can only get ${room === 1 ? '1 more filled square' : `${room} more filled squares`}. `
+          + `Filling any of the outlined squares would also fill the squares before it in its thermometer, and that would be more than ${lineName(line)} can take. `
+          + 'So those squares are empty.'
+      };
+    }
+
+    if (rule === 'u') {
+      const needed = LINE_COUNTS[line] - filled;
+      return {
+        title: 'Not enough left',
+        relevant: lineCells[line],
+        text: `${name} needs ${needed === 1 ? '1 more filled square' : `${needed} more filled squares`}, but only ${squares(open.length)} in it can still be filled. `
+          + `Emptying any of the outlined squares would also empty the squares after it in its thermometer, and then ${lineName(line)} would be left without enough squares. `
+          + 'So those squares are filled.'
+      };
+    }
+
+    return { title: rule, relevant: [], text: 'A further deduction is applied.' };
+  };
+
+  const describeContradiction = (found) => {
+    if (found.type === 'over') {
+      return {
+        cells: lineCells[found.line],
+        text: `Contradiction: ${lineName(found.line)} has ${squares(found.filled)} filled, but it should only have ${LINE_COUNTS[found.line]}.`
+      };
+    }
+    if (found.type === 'short') {
+      return {
+        cells: lineCells[found.line],
+        text: `Contradiction: ${lineName(found.line)} needs ${squares(LINE_COUNTS[found.line])} filled, but at most ${found.most} can be.`
+      };
+    }
+    if (found.type === 'needs-fill') {
+      return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be filled, but it has to be empty.` };
+    }
+    return { cells: [found.cell], text: `Contradiction: ${cellName(found.cell)} would have to be empty, but it has to be filled.` };
+  };
+
+  // ---- Input ------------------------------------------------------------------
+  const isSolved = () => {
+    if (!LINE_COUNTS.every((count, line) => filledIn(line) === count)) return false;
+    // Every thermometer is filled from the bulb onward
+    return thermoCells.every(list => list.every((cell, i) => i === 0 || stateOf(cell) !== 1 || stateOf(list[i - 1]) === 1));
+  };
+
+  const submitCompletion = async () => {
+    if (completionSubmitted || !isSolved()) return;
+
+    const solution = cells.map((_, index) => (stateOf(index) === 1 ? '1' : '0')).join('');
+
+    try {
+      const response = await fetch("{{ url_for('thermometers_ingame', mode=mode, seed=seed) }}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ solution, completion_time: elapsedSeconds })
+      });
+      const result = await response.json();
+
+      if (result.success) {
+        completionSubmitted = true;
+        if (window.puzzlDaily && DAILY_DATE) window.puzzlDaily.complete('thermometers', DAILY_DATE);
+        showHintMenu('Puzzle completed!');
+      }
+    } catch (error) {
+      // The board remains editable if the completion request fails.
+    }
+  };
+
+  const refresh = () => {
+    updateCounts();
+    saveBoardState();
+    submitCompletion();
+  };
+
+  // The selected tool applies on left click; right click applies the other mark.
+  let selectedValue = 1;
+  const toolFilled = document.getElementById('tool-filled');
+  const toolCross = document.getElementById('tool-cross');
+  const selectTool = (value) => {
+    selectedValue = value;
+    [[toolFilled, 1], [toolCross, 2]].forEach(([button, toolValue]) => {
+      const selected = toolValue === value;
+      button.classList.toggle('active', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    });
+  };
+  toolFilled.addEventListener('click', () => selectTool(1));
+  toolCross.addEventListener('click', () => selectTool(2));
+
+  // Puts a mark on a square, or takes it back
+  const applyMark = (index, value) => {
+    if (value === 1) markFilled(index);
+    else markEmpty(index);
+  };
+  const eraseMark = (index, value) => {
+    if (value === 1) eraseFilled(index);
+    else setCell(index, 0);
+  };
+
+  // Dragging paints the chosen mark or erases only that same mark.
+  let painting = null;
+  let paintLast = -1;
+  let paintedAny = false;
+  let paintedThermometer = -1;
+  let paintStartCell = -1;
+  let pointerAction = false;
+
+  const cellFromPoint = (x, y) => {
+    const element = document.elementFromPoint(x, y);
+    const cell = element && element.closest ? element.closest('.cell') : null;
+    return cell ? cells.indexOf(cell) : -1;
+  };
+
+  const clearLoneBulbOnExit = () => {
+    if (painting !== 1) return;
+    const thermometer = thermoCells[paintedThermometer];
+    const bulb = thermometer[0];
+    const onlyBulbFilled = stateOf(bulb) === 1
+      && thermometer.slice(1).every(cell => stateOf(cell) !== 1);
+    if (!onlyBulbFilled) return;
+
+    // Leaving after filling only the bulb cancels that mark; don't add empty marks.
+    setCell(bulb, 0);
+    paintedAny = true;
+  };
+
+  boardEl.addEventListener('pointerdown', (event) => {
+    if (deepInDepthActive || (event.button !== 0 && event.button !== 2)) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (index < 0) return;
+
+    event.preventDefault();
+    pointerAction = true;
+    clearHintHighlights();
+    const value = event.button === 2 ? (selectedValue === 1 ? 2 : 1) : selectedValue;
+    const before = cells.map((_, i) => stateOf(i));
+    // A filled-square click sets this thermometer's level to the clicked square;
+    // dragging keeps that action within the thermometer where the gesture began.
+    painting = value === 1 ? 1 : (stateOf(index) === value ? `erase-${value}` : value);
+    paintedThermometer = value === 1 ? THERMO_OF[index] : -1;
+    paintStartCell = index;
+    paintLast = index;
+    if (typeof painting === 'string') eraseMark(index, value);
+    else applyMark(index, painting);
+    paintedAny = cells.some((_, i) => stateOf(i) !== before[i]);
+  });
+
+  window.addEventListener('pointermove', (event) => {
+    if (!pointerAction || painting === null) return;
+    const index = cellFromPoint(event.clientX, event.clientY);
+    if (painting === 1 && (index < 0 || THERMO_OF[index] !== paintedThermometer)) {
+      clearLoneBulbOnExit();
+      paintLast = -1;
+      return;
+    }
+    if (index < 0 || index === paintLast) return;
+
+    paintLast = index;
+    const current = stateOf(index);
+    if (typeof painting === 'string') {
+      const value = Number(painting.slice(6));
+      if (current !== value) return;
+      eraseMark(index, value);
+    } else {
+      if (painting !== 1 && current === painting) return;
+      applyMark(index, painting);
+    }
+    paintedAny = true;
+  });
+
+  const endPainting = (event) => {
+    if (!pointerAction) return;
+    if (event.type === 'pointerup' && painting === 1) {
+      const index = cellFromPoint(event.clientX, event.clientY);
+      if (index < 0 || THERMO_OF[index] !== paintedThermometer) clearLoneBulbOnExit();
+    }
+    pointerAction = false;
+    painting = null;
+    paintedThermometer = -1;
+    paintStartCell = -1;
+    paintLast = -1;
+    if (paintedAny) refresh();
+    paintedAny = false;
+  };
+  window.addEventListener('pointerup', endPainting);
+  window.addEventListener('pointercancel', endPainting);
+  boardEl.addEventListener('contextmenu', (event) => event.preventDefault());
+
+  // Keyboard activation uses click events without a preceding pointer event.
+  cells.forEach((cell, index) => {
+    cell.addEventListener('click', (event) => {
+      if (event.detail !== 0 || deepInDepthActive) return;
+      clearHintHighlights();
+      if (selectedValue === 1) applyMark(index, selectedValue);
+      else if (stateOf(index) === selectedValue) eraseMark(index, selectedValue);
+      else applyMark(index, selectedValue);
+      refresh();
+    });
+  });
+
+  updateCounts();
+
+  // ---- Hint UI ----------------------------------------------------------------
+  let hintData = null;
+  let nextStepIndex = 0;
+  const hintButton = document.getElementById('hint');
+  const hintMenu = document.getElementById('hint-menu');
+  const hintMenuText = document.getElementById('hint-menu-text');
+  const hintClose = document.getElementById('hint-close');
+  const hintInDepth = document.getElementById('hint-in-depth');
+  const hintRuleTitle = document.getElementById('hint-rule-title');
+  const hintRuleExplain = document.getElementById('hint-rule-explain');
+  const candidatePrev = document.getElementById('candidate-prev');
+  const candidateNext = document.getElementById('candidate-next');
+  const candidateStateLabel = document.getElementById('candidate-state-label');
+  const hintDeep = document.getElementById('hint-deep');
+
+  const showHintMenu = (message) => {
+    hintMenuText.textContent = message;
+    hintMenu.hidden = false;
+    hintInDepth.hidden = true;
+    hintDeep.hidden = true;
+
+    if (window.matchMedia('(max-width: 54rem)').matches) {
+      const anchor = document.querySelector('.actions');
+      const gameLayout = document.querySelector('.game-layout');
+      const anchorRect = anchor.getBoundingClientRect();
+      const layoutRect = gameLayout.getBoundingClientRect();
+      hintMenu.style.setProperty('--hint-left', `${anchorRect.left - layoutRect.left}px`);
+      hintMenu.style.setProperty('--hint-top', `${anchorRect.top - layoutRect.top}px`);
+      hintMenu.style.setProperty('--hint-width', `${anchorRect.width}px`);
+      hintMenu.style.setProperty('--hint-height', `${Math.max(anchorRect.height, 200)}px`);
+    } else {
+      hintMenu.style.removeProperty('--hint-left');
+      hintMenu.style.removeProperty('--hint-top');
+      hintMenu.style.removeProperty('--hint-width');
+      hintMenu.style.removeProperty('--hint-height');
+    }
+  };
+
+  let deepRecords = [];
+  let lastHintPlaced = new Set();
+  let deepDisplayRecords = [];
+  let deepTimeline = [];
+  let deepTimelineIndex = 0;
+  let deepBaselineBoard = null;
+
+  const FRAME_CLASSES = ['filled', 'cross', 'f-new', 'f-pending', 'f-sim', 'f-assumed', 'hint-target'];
+
+  // Puts the board back the way it was before the in-depth view replaced it with the solver's state.
+  const closeInDepth = () => {
+    if (deepBaselineBoard) {
+      cells.forEach((cell, index) => {
+        cell.classList.remove(...FRAME_CLASSES);
+        delete cell.dataset.target;
+        setCell(index, deepBaselineBoard[index]);
+      });
+      deepBaselineBoard = null;
+      updateCounts();
+    }
+
+    cells.forEach(cell => cell.classList.remove('hint-relevant', 'hint-contradiction'));
+    deepInDepthActive = false;
+    hintInDepth.hidden = true;
+  };
+
+  hintClose.addEventListener('click', () => {
+    closeInDepth();
+    clearHintHighlights();
+    hintMenu.hidden = true;
+  });
+
+  const loadHint = async () => {
+    if (hintData) return hintData;
+
+    hintButton.disabled = true;
+    showHintMenu('Loading hint…');
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      let response;
+      try {
+        response = await fetch("{{ url_for('thermometers_hint', mode=mode, seed=seed) }}", {
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+      if (!response.ok) throw new Error('Hint request failed');
+      hintData = await response.json();
+      if (!hintData.success) throw new Error('Hint unavailable');
+    } catch (error) {
+      showHintMenu('Could not load a hint.');
+      hintData = null;
+    } finally {
+      hintButton.disabled = false;
+    }
+
+    return hintData;
+  };
+
+  // Every in-depth view is a "frame": a full solver grid, the cells that just changed (or are about to),
+  // and the cells the explanation talks about.
+  const diffCells = (previous, next) => {
+    const changed = [];
+    next.forEach((state, index) => { if (state !== previous[index]) changed.push(index); });
+    return changed;
+  };
+
+  const frameFromRecord = (record, viewIndex) => {
+    const marks = {};
+    record.changes.forEach(index => {
+      marks[index] = { kind: viewIndex === 0 ? 'pending' : 'new', value: record.after[index] };
+    });
+    return {
+      title: record.title,
+      label: viewIndex === 0 ? 'Before' : 'After',
+      explanation: record.explanation || '',
+      relevant: record.relevant || [],
+      contradiction: [],
+      state: viewIndex === 0 ? record.before : record.after,
+      marks
+    };
+  };
+
+  const renderFrame = (frame) => {
+    hintRuleTitle.textContent = frame.title;
+    hintRuleExplain.textContent = frame.explanation || '';
+
+    const relevant = new Set(frame.relevant || []);
+    const contradiction = new Set(frame.contradiction || []);
+
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('hint-relevant', relevant.has(index) && !contradiction.has(index));
+      cell.classList.toggle('hint-contradiction', contradiction.has(index));
+
+      cell.classList.remove(...FRAME_CLASSES, 'hint-wrong');
+      delete cell.dataset.target;
+      const state = frame.state[index];
+      if (state === 1) cell.classList.add('filled');
+      else if (state === 2) cell.classList.add('cross');
+
+      const mark = frame.marks && frame.marks[index];
+      if (mark) {
+        cell.classList.add(mark.kind === 'new' ? 'f-new' : 'f-pending');
+        cell.dataset.target = String(mark.value);
+      }
+
+      if (frame.assumed === index) cell.classList.add('f-assumed');
+      else if (frame.simBase && state !== frame.simBase[index]) cell.classList.add('f-sim');
+      if (frame.target === index) cell.classList.add('hint-target');
+      paintTube(index);
+    });
+  };
+
+  const showTimelineState = () => {
+    const frame = deepTimeline[deepTimelineIndex];
+    renderFrame(frame);
+    candidateStateLabel.textContent = deepTimeline.length > 2
+      ? `${frame.label} · ${deepTimelineIndex + 1}/${deepTimeline.length}`
+      : frame.label;
+    candidatePrev.disabled = deepTimelineIndex === 0;
+    candidateNext.disabled = deepTimelineIndex === deepTimeline.length - 1;
+  };
+
+  const showInDepthHint = () => {
+    if (deepDisplayRecords.length === 0) return;
+    deepInDepthActive = true;
+    clearHintHighlights();
+
+    deepBaselineBoard = cells.map((_, index) => stateOf(index));
+
+    deepTimeline = [];
+    deepDisplayRecords.forEach(record => {
+      if (record.frames) {
+        record.frames.forEach(frame => deepTimeline.push(frame));
+      } else {
+        deepTimeline.push(frameFromRecord(record, 0));
+        deepTimeline.push(frameFromRecord(record, 1));
+      }
+    });
+
+    deepTimelineIndex = 0;
+    hintInDepth.hidden = false;
+    hintDeep.hidden = true;
+    showTimelineState();
+  };
+
+  hintDeep.addEventListener('click', showInDepthHint);
+  candidatePrev.addEventListener('click', () => {
+    if (deepTimelineIndex > 0) {
+      deepTimelineIndex -= 1;
+      showTimelineState();
+    }
+  });
+  candidateNext.addEventListener('click', () => {
+    if (deepTimelineIndex < deepTimeline.length - 1) {
+      deepTimelineIndex += 1;
+      showTimelineState();
+    }
+  });
+
+  // ---- Search rule: proof by contradiction -------------------------------------
+  // s(cell,value,rule,line,cells...,rule,...): assuming `cell` is filled (value 1) or empty (value 0)
+  // and then applying the listed rules leads to a contradiction, so it has to be the other way around.
+  const parseSearchStep = (step) => {
+    const inner = /^s\((.*)\)$/.exec(step);
+    if (!inner) return null;
+
+    const tokens = inner[1].split(',');
+    const cell = Number(tokens[0]);
+    const assumed = tokens[1] === '1' ? 1 : (tokens[1] === '0' ? 2 : null);
+    if (!Number.isInteger(cell) || cell < 0 || cell >= cells.length || assumed === null) return null;
+
+    const subSteps = [];
+    tokens.slice(2).forEach(token => {
+      if (/^[a-z]$/.test(token)) subSteps.push({ rule: token, args: [] });
+      else if (subSteps.length) subSteps[subSteps.length - 1].args.push(Number(token));
+    });
+    return { cell, assumed, subSteps };
+  };
+
+  // `grid` is the current grid. Returns null for a step that can't be read, { noop: true } when there
+  // is nothing to do, or { fill: cell } / { empty: cell } for what the contradiction proves.
+  const applySearchRule = (step, grid) => {
+    const parsed = parseSearchStep(step);
+    if (!parsed) return null;
+
+    const { cell, assumed, subSteps } = parsed;
+    const proves = 3 - assumed;
+    const name = cellName(cell);
+
+    if (grid[cell] !== 0) {
+      // Already decided: a filled square that is already on the board means this placing step was skipped.
+      return { noop: true, skippedPlacement: proves === 1 && grid[cell] === 1 };
+    }
+
+    const title = `Contradiction search: can ${name} be ${assumed === 1 ? 'filled' : 'empty'}?`;
+    const base = [...grid];
+    const st = [...grid];
+    const frames = [];
+
+    const snapshot = (label, explanation, extra) => {
+      frames.push({
+        title,
+        label,
+        explanation,
+        relevant: [],
+        contradiction: [],
+        marks: {},
+        assumed: cell,
+        simBase: base,
+        state: [...st],
+        ...extra
+      });
+    };
+    const marksFor = (previous) => {
+      const marks = {};
+      diffCells(previous, st).forEach(index => { if (index !== cell) marks[index] = { kind: 'new', value: st[index] }; });
+      return marks;
+    };
+
+    // 1. Assume it.
+    const beforeAssume = [...st];
+    if (assumed === 1) fillCell(st, cell);
+    else emptyCell(st, cell);
+    snapshot(
+      'Assume',
+      assumed === 1
+        ? `Suppose ${name} is filled. Then the squares before it in its thermometer are filled too. Let's see what follows.`
+        : `Suppose ${name} is empty. Then the squares after it in its thermometer are empty too. Let's see what follows.`,
+      { relevant: [cell], marks: marksFor(beforeAssume) }
+    );
+
+    // 2. Follow the deductions until something breaks.
+    let found = findContradiction(st);
+    for (let k = 0; !found && k < subSteps.length; k += 1) {
+      const { rule, args } = subSteps[k];
+      const description = describeRule(st, rule, args);
+      const before = [...st];
+      const result = applyChanges(st, ruleChanges(st, rule, args));
+
+      snapshot(
+        `Step ${k + 1}`,
+        `Step ${k + 1}: ${description.text}`,
+        { relevant: description.relevant, marks: marksFor(before) }
+      );
+      found = result.ok ? findContradiction(st) : result.contradiction;
+    }
+
+    // 3. Show the contradiction.
+    if (found) {
+      const info = describeContradiction(found);
+      snapshot(
+        'Contradiction',
+        `${info.text} So ${name} ${assumed === 1 ? "can't be filled" : 'must be filled'}.`,
+        { contradiction: info.cells }
+      );
+    }
+
+    // 4. Conclusion on the real board.
+    const conclusionState = [...grid];
+    if (proves === 2) emptyCell(conclusionState, cell);
+    const conclusionMarks = {};
+    if (proves === 2) diffCells(grid, conclusionState).forEach(index => { conclusionMarks[index] = { kind: 'new', value: 2 }; });
+    frames.push({
+      title,
+      label: 'Conclusion',
+      explanation: proves === 2
+        ? `Assuming ${name} is filled leads to a contradiction, so ${name} is empty.`
+        : `Assuming ${name} is empty leads to a contradiction, so ${name} must be filled.`,
+      relevant: [cell],
+      contradiction: [],
+      marks: conclusionMarks,
+      state: conclusionState,
+      target: proves === 1 ? cell : null
+    });
+
+    if (proves === 2) {
+      const changes = diffCells(grid, conclusionState);
+      deepRecords.push({ title, explanation: '', relevant: [cell], frames, changes });
+      conclusionState.forEach((value, index) => { grid[index] = value; });
+      changes.forEach(index => hintEliminations.add(index));
+      return { empty: cell };
+    }
+
+    deepRecords.push({ title, explanation: '', relevant: [cell], frames, changes: [cell] });
+    return { fill: cell };
+  };
+
+  // ---- Hint button ----------------------------------------------------------------
+  const placeHintFills = (placements, message, relevant) => {
+    placements.forEach(index => setCell(index, 1));
+    lastHintPlaced = new Set(placements);
+
+    updateCounts();
+    saveBoardState();
+    (relevant || []).forEach(index => { if (!placements.includes(index)) cells[index].classList.add('hint-relevant'); });
+    placements.forEach(index => cells[index].classList.add('hint-target'));
+
+    deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+    deepRecords = [];
+    showHintMenu(message);
+    if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    submitCompletion();
+  };
+
+  const FILL_NOTE = ' Filling a square also fills the squares before it in its thermometer.';
+
+  // Goes through the steps from the next one on, until one fills squares that aren't filled yet.
+  // Steps that only rule squares out are kept, so they can be explained along with that hint.
+  const findHint = (data) => {
+    deepRecords = [];
+    lastHintPlaced = new Set();
+    const grid = buildGrid();
+
+    while (nextStepIndex < data.steps.length) {
+      const step = data.steps[nextStepIndex];
+      nextStepIndex += 1;
+
+      if (step[0] === 's') {
+        const result = applySearchRule(step, grid);
+        if (!result) continue;
+        if (result.skippedPlacement) deepRecords = [];
+        if (result.fill !== undefined) {
+          const next = [...grid];
+          fillCell(next, result.fill);
+          const placements = diffCells(grid, next);
+          placeHintFills(
+            placements,
+            `Assuming ${cellName(result.fill)} is empty leads to a contradiction, so it must be filled.${placements.length > 1 ? FILL_NOTE : ''}`,
+            []
+          );
+          return true;
+        }
+        continue;
+      }
+
+      const match = /^([a-z])\(([\d,]*)\)$/.exec(step);
+      if (!match) continue;
+      const rule = match[1];
+      const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+      if (args.some(arg => !Number.isInteger(arg))) continue;
+
+      const description = describeRule(grid, rule, args);
+      const before = [...grid];
+      const changes = ruleChanges(grid, rule, args);
+      const next = [...grid];
+      applyChanges(next, changes);
+      const changed = diffCells(grid, next);
+      const placements = changed.filter(index => next[index] === 1);
+      const ruledOut = changed.filter(index => next[index] === 2);
+
+      if (placements.length > 0) {
+        // This step fills squares, so it is the hint.
+        const explicit = new Set(changes.filter(([, state]) => state === 1).map(([cell]) => cell));
+        const message = description.text + (placements.some(index => !explicit.has(index)) ? FILL_NOTE : '');
+        placeHintFills(placements, message, description.relevant);
+        return true;
+      }
+
+      // e and u always fill squares. If there is nothing left to fill, the player already did it,
+      // so the steps before it no longer matter for the next hint.
+      if (rule === 'e' || rule === 'u') {
+        deepRecords = [];
+        continue;
+      }
+
+      next.forEach((value, index) => { grid[index] = value; });
+      ruledOut.forEach(index => hintEliminations.add(index));
+
+      if (ruledOut.length > 0) {
+        deepRecords.push({
+          title: description.title,
+          explanation: description.text,
+          relevant: description.relevant,
+          before,
+          after: [...grid],
+          changes: ruledOut
+        });
+      }
+    }
+
+    return false;
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      clearHintHighlights();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      const incorrect = [];
+      cells.forEach((cell, index) => {
+        const row = rowOf(index);
+        const col = colOf(index);
+        const shouldBeFilled = data.solution[row][col] === 1;
+        const value = stateOf(index);
+        if ((value === 1 && !shouldBeFilled) || (value === 2 && shouldBeFilled)) {
+          cell.classList.add('hint-wrong');
+          incorrect.push(`row ${row + 1}, column ${col + 1}`);
+        }
+      });
+
+      if (incorrect.length) {
+        showHintMenu(`Incorrect marks: ${incorrect.join('; ')}.`);
+        return;
+      }
+
+      // If squares the steps relied on were cleared, going through the steps again from the start finds them.
+      const startedAt = nextStepIndex;
+      let found = findHint(data);
+      if (!found && startedAt > 0 && !isSolved()) {
+        nextStepIndex = 0;
+        found = findHint(data);
+      }
+      if (found) return;
+
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the squares on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some((_, index) => stateOf(index) !== 0);
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach((_, index) => setCell(index, 0));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    updateCounts();
+    boardState.clear();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    // Use the page's own colors so the popup fits any theme.
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+</script>
+{% endblock %}
