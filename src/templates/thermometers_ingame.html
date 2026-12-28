@@ -1104,4 +1104,175 @@
       if (step[0] === 's') {
         const result = applySearchRule(step, grid);
         if (!result) continue;
-        if
+        if (result.skippedPlacement) deepRecords = [];
+        if (result.fill !== undefined) {
+          placeHintFills(
+            [result.fill],
+            `Assuming ${cellName(result.fill)} is empty leads to a contradiction, so it must be filled.${FILL_NOTE}`,
+            [result.fill]
+          );
+          return true;
+        }
+        if (result.empty !== undefined) {
+          emptyCell(grid, result.empty);
+          setCell(result.empty, 2);
+          updateCounts();
+          saveBoardState();
+          hintEliminations.add(result.empty);
+          cells[result.empty].classList.add('hint-target');
+          deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+          deepRecords = [];
+          showHintMenu(`Assuming ${cellName(result.empty)} is filled leads to a contradiction, so it must be empty.`);
+          if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+          submitCompletion();
+          return true;
+        }
+        continue;
+      }
+
+      const match = /^([a-z])\(([^()]*)\)$/.exec(step);
+      if (!match) continue;
+      const rule = match[1];
+      const args = match[2] === '' ? [] : match[2].split(',').map(Number);
+
+      const description = describeRule(grid, rule, args);
+      const before = [...grid];
+      const changes = ruleChanges(grid, rule, args);
+
+      const fills = [];
+      const empties = [];
+      changes.forEach(([cell, state]) => {
+        if (state === 1 && grid[cell] !== 1) fills.push([cell, state]);
+        if (state === 2 && grid[cell] !== 2) empties.push([cell, state]);
+      });
+
+      fills.forEach(([cell]) => fillCell(grid, cell));
+      empties.forEach(([cell]) => {
+        emptyCell(grid, cell);
+        hintEliminations.add(cell);
+      });
+
+      if (fills.length > 0) {
+        placeHintFills(
+          fills.map(([cell]) => cell),
+          `${description.text}${FILL_NOTE}`,
+          description.relevant
+        );
+        return true;
+      }
+
+      if (empties.length > 0) {
+        deepRecords.push({
+          title: description.title,
+          explanation: description.text,
+          relevant: description.relevant,
+          before,
+          after: [...grid],
+          changes: empties.map(([cell]) => cell)
+        });
+      }
+    }
+
+    return false;
+  };
+
+  hintButton.addEventListener('click', async () => {
+    try {
+      closeInDepth();
+      clearHintHighlights();
+
+      const data = await loadHint();
+      if (!data) return;
+
+      const incorrect = [];
+      cells.forEach((cell, index) => {
+        const row = rowOf(index);
+        const col = colOf(index);
+        const shouldBeFilled = data.solution[row][col] === 1;
+        const value = stateOf(index);
+        if ((value === 1 && !shouldBeFilled) || (value === 2 && shouldBeFilled)) {
+          cell.classList.add('hint-wrong');
+          incorrect.push(cellName(index));
+        }
+      });
+
+      if (incorrect.length) {
+        showHintMenu(`Incorrect marks: ${incorrect.join(', ')}.`);
+        return;
+      }
+
+      const startedAt = nextStepIndex;
+      let found = findHint(data);
+      if (!found && startedAt > 0 && !isSolved()) {
+        nextStepIndex = 0;
+        found = findHint(data);
+      }
+      if (found) return;
+
+      deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
+      deepRecords = [];
+      showHintMenu(isSolved() ? 'The puzzle is solved.' : 'No more available hints.');
+      if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
+    } catch (error) {
+      showHintMenu(`Error processing the hint: ${error && error.message ? error.message : String(error)}`);
+    }
+  });
+
+  // ---- Clear -------------------------------------------------------------------------
+  // Wipes the whole board (after asking) and starts the hints over, since they build on the squares on the board.
+  const clearConfirm = document.getElementById('clear-confirm');
+  const clearConfirmBox = document.getElementById('clear-confirm-box');
+  const clearConfirmYes = document.getElementById('clear-confirm-yes');
+  const clearConfirmNo = document.getElementById('clear-confirm-no');
+
+  const boardIsEmpty = () => !cells.some((_, index) => stateOf(index) !== 0);
+
+  const resetBoard = () => {
+    closeInDepth();
+    clearHintHighlights();
+    cells.forEach(cell => cell.classList.remove('filled', 'cross'));
+    hintEliminations.clear();
+    nextStepIndex = 0;
+    deepRecords = [];
+    deepDisplayRecords = [];
+    lastHintPlaced = new Set();
+    hintMenu.hidden = true;
+    updateCounts();
+    saveBoardState();
+  };
+
+  const closeClearConfirm = () => { clearConfirm.hidden = true; };
+
+  const openClearConfirm = () => {
+    const body = getComputedStyle(document.body);
+    const background = body.backgroundColor;
+    clearConfirmBox.style.background = (!background || background === 'transparent' || background === 'rgba(0, 0, 0, 0)') ? '#fff' : background;
+    clearConfirmBox.style.color = body.color || '#000';
+    clearConfirm.hidden = false;
+    clearConfirmNo.focus();
+  };
+
+  document.getElementById('clear').addEventListener('click', () => {
+    closeInDepth();
+    if (boardIsEmpty()) {
+      resetBoard();
+      return;
+    }
+    openClearConfirm();
+  });
+  clearConfirmYes.addEventListener('click', () => {
+    closeClearConfirm();
+    resetBoard();
+  });
+  clearConfirmNo.addEventListener('click', closeClearConfirm);
+  clearConfirm.addEventListener('click', (event) => { if (event.target === clearConfirm) closeClearConfirm(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeClearConfirm(); });
+
+  // ---- Timer -----------------------------------------------------------------------
+  const t0 = Date.now(), timer = document.getElementById('timer');
+  setInterval(() => {
+    elapsedSeconds = Math.floor((Date.now() - t0) / 1000);
+    timer.textContent = String(Math.floor(elapsedSeconds / 60)).padStart(2, '0') + ':' + String(elapsedSeconds % 60).padStart(2, '0');
+  }, 1000);
+</script>
+{% endblock %}
