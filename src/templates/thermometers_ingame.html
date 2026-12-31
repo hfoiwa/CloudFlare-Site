@@ -1073,8 +1073,14 @@
 
   // ---- Hint button ----------------------------------------------------------------
   const placeHintFills = (placements, message, relevant) => {
-    placements.forEach(index => setCell(index, 1));
-    lastHintPlaced = new Set(placements);
+    const affected = new Set();
+    placements.forEach(index => {
+      thermoCells[THERMO_OF[index]].slice(0, POS_OF[index] + 1).forEach(other => {
+        setCell(other, 1);
+        affected.add(other);
+      });
+    });
+    lastHintPlaced = affected;
 
     updateCounts();
     saveBoardState();
@@ -1086,6 +1092,20 @@
     showHintMenu(message);
     if (deepDisplayRecords.length > 0) hintDeep.hidden = false;
     submitCompletion();
+  };
+
+  const placeHintEmpties = (empties) => {
+    const affected = new Set();
+    empties.forEach(index => {
+      thermoCells[THERMO_OF[index]].slice(POS_OF[index]).forEach(other => {
+        setCell(other, 2);
+        affected.add(other);
+        hintEliminations.add(other);
+      });
+    });
+    updateCounts();
+    saveBoardState();
+    return [...affected];
   };
 
   const FILL_NOTE = ' Filling a square also fills the squares before it in its thermometer.';
@@ -1114,11 +1134,7 @@
           return true;
         }
         if (result.empty !== undefined) {
-          emptyCell(grid, result.empty);
-          setCell(result.empty, 2);
-          updateCounts();
-          saveBoardState();
-          hintEliminations.add(result.empty);
+          placeHintEmpties([result.empty]);
           cells[result.empty].classList.add('hint-target');
           deepDisplayRecords = deepRecords.filter(record => record.changes.length > 0);
           deepRecords = [];
@@ -1162,13 +1178,14 @@
       }
 
       if (empties.length > 0) {
+        const affected = placeHintEmpties(empties.map(([cell]) => cell));
         deepRecords.push({
           title: description.title,
           explanation: description.text,
           relevant: description.relevant,
           before,
           after: [...grid],
-          changes: empties.map(([cell]) => cell)
+          changes: affected
         });
       }
     }
