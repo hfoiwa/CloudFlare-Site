@@ -1230,13 +1230,18 @@
   const resetBoard = () => {
     closeInDepth();
     clearHintHighlights();
-    cells.forEach(cell => cell.classList.remove('filled', 'cross'));
+    cells.forEach((cell, index) => {
+      cell.classList.remove(...FRAME_CLASSES);
+      delete cell.dataset.target;
+      setCell(index, 0);
+    });
     hintEliminations.clear();
     nextStepIndex = 0;
     deepRecords = [];
     deepDisplayRecords = [];
     lastHintPlaced = new Set();
     hintMenu.hidden = true;
+    completionSubmitted = false;
     updateCounts();
     saveBoardState();
   };
