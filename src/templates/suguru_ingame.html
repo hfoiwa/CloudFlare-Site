@@ -791,7 +791,7 @@
     + `Because ${indexes.length} cells share exactly ${digits.size} digits, those digits must end up in these cells, `
     + 'so no other cell in the region can contain them.';
 
-  const explainHidden = (indexes, digits) => `In this region, the digits ${sortedDigits(digits)} can only go in ${cellList(indexes)}; no other cell
+  const explainHidden = (indexes, digits) => `In this region, the digits ${sortedDigits(digits)} can only go in ${cellList(indexes)}; no other cell can hold these digits. `
     + `So these ${indexes.length} cells must hold exactly those digits, and any other candidates in them can be removed.`;
 
   const applyAdvancedRule = (step) => {
